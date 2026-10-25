@@ -15,8 +15,8 @@ from .dataset import DIP_COLUMNS, TRUE_COLUMNS, FeatureExtractor, generate_datas
 from .metrics import distance_bin_metrics, evaluate_predictions
 from .models import NearFieldCorrector
 from .preprocessing import annotate_filtering
-from .source_factory import SOURCE_FACTORY
 from .splitting import split_dataset, split_summary
+from .source_factory import SOURCE_FACTORY
 from .visualize import visualize_run
 
 logger = logging.getLogger(__name__)
@@ -58,10 +58,15 @@ def run_training(
     log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.getLogger().addHandler(log_handler)
     try:
+        # n_beacons — значение, заданное пользователем через --beacons.
+        # Фактическое количество зависит от режима: by_trajectory намеренно
+        # использует один фиксированный маяк; by_beacon — все заданные маяки.
+        n_beacons_generated = n_beacons if cfg.split_mode == "by_beacon" else 1
         generation_params = {
             "n_trajectories_per_beacon": n_trajectories,
             "n_points_per_trajectory": n_points_per_trajectory,
-            "n_beacons": n_beacons if cfg.split_mode == "by_beacon" else 1,
+            "n_beacons": n_beacons,
+            "n_beacons_generated": n_beacons_generated,
             "r_min_m": r_min,
             "r_max_m": r_max,
             "relative_noise_sigma": relative_noise_sigma,
