@@ -1,4 +1,4 @@
-"""Воспроизводимый полный pipeline обучения, тестирования и сохранения артефактов."""
+"""Воспроизводимый pipeline обучения, оценки и сохранения артефактов."""
 from __future__ import annotations
 
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .config import MLConfig, TrainingConfig
+from .config import MLConfig, TrainingConfig, available_cpu_count
 from .dataset import DIP_COLUMNS, TRUE_COLUMNS, FeatureExtractor, generate_dataset
 from .metrics import distance_bin_metrics, evaluate_predictions
 from .models import NearFieldCorrector
@@ -36,50 +36,52 @@ def run_training(
     output_root: str | Path = "runs",
     run_name: str | None = None,
 ) -> Path:
-    """Выполнить один train/validation/test эксперимент и сохранить все данные."""
+    """Выполнить эксперимент с групповой валидацией и сохранить все артефакты."""
     cfg = ml_config or MLConfig()
     train_cfg = training_config or TrainingConfig()
-    # При одном фиксированном маяке его параметры константны и не должны
-    # попадать в признаки. Не допускаем случайного нарушения этого правила.
     if cfg.split_mode == "by_trajectory" and cfg.include_beacon_params:
         logger.info("by_trajectory: отключаю include_beacon_params для фиксированного маяка")
         cfg = replace(cfg, include_beacon_params=False)
     elif cfg.split_mode == "by_beacon" and not cfg.include_beacon_params:
-        logger.warning("by_beacon: принудительно включаю include_beacon_params для обобщения на новые маяки")
+        logger.warning("by_beacon: включаю include_beacon_params для обобщения на новые маяки")
         cfg = replace(cfg, include_beacon_params=True)
     if cfg.random_seed != train_cfg.random_seed:
         logger.warning("MLConfig.seed=%d отличается от TrainingConfig.seed=%d", cfg.random_seed, train_cfg.random_seed)
 
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    name = run_name or f"{stamp}_{cfg.split_mode}_{train_cfg.model_type}"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    name = run_name or f"{timestamp}_{cfg.split_mode}_{train_cfg.model_type}"
     run_dir = Path(output_root) / name
     run_dir.mkdir(parents=True, exist_ok=False)
     log_handler = logging.FileHandler(run_dir / "training.log", encoding="utf-8")
     log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.getLogger().addHandler(log_handler)
     try:
-        # n_beacons — значение, заданное пользователем через --beacons.
-        # Фактическое количество зависит от режима: by_trajectory намеренно
-        # использует один фиксированный маяк; by_beacon — все заданные маяки.
-        n_beacons_generated = n_beacons if cfg.split_mode == "by_beacon" else 1
         generation_params = {
             "n_trajectories_per_beacon": n_trajectories,
             "n_points_per_trajectory": n_points_per_trajectory,
             "n_beacons": n_beacons,
-            "n_beacons_generated": n_beacons_generated,
+            "n_beacons_generated": n_beacons if cfg.split_mode == "by_beacon" else 1,
             "r_min_m": r_min,
             "r_max_m": r_max,
             "relative_noise_sigma": relative_noise_sigma,
             "n_harmonic": n_harmonic,
+            "n_workers_requested": cfg.n_workers,
+            "n_workers_effective": None,
         }
-        factory_name = SOURCE_FACTORY if isinstance(SOURCE_FACTORY, str) else (
-            f"{SOURCE_FACTORY.__module__}:{SOURCE_FACTORY.__qualname__}"
-        )
-        (run_dir / "config.json").write_text(
-            json.dumps({"ml_config": cfg.to_dict(), "training_config": train_cfg.to_dict(), "generation": generation_params, "source_factory": factory_name}, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        factory_name = SOURCE_FACTORY if isinstance(SOURCE_FACTORY, str) else f"{SOURCE_FACTORY.__module__}:{SOURCE_FACTORY.__qualname__}"
+
+        def save_config() -> None:
+            payload = {
+                "ml_config": cfg.to_dict(),
+                "training_config": train_cfg.to_dict(),
+                "generation": generation_params,
+                "source_factory": factory_name,
+            }
+            (run_dir / "config.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        save_config()
         logger.info("Запуск ML: %s", run_dir)
+        logger.info("Available CPU count=%s; generation workers requested=%s", available_cpu_count(), cfg.n_workers)
         logger.info("MLConfig=%s", cfg)
         logger.info("TrainingConfig=%s", train_cfg)
 
@@ -93,6 +95,9 @@ def run_training(
             relative_noise_sigma=relative_noise_sigma,
             n_harmonic=n_harmonic,
         )
+        generation_params["n_workers_effective"] = int(raw_frame.attrs.get("n_workers_used", 1))
+        save_config()
+
         source_cols = [c for c in raw_frame.columns if c.startswith("source_") and pd.api.types.is_numeric_dtype(raw_frame[c])]
         beacon_cols = ["beacon_id", "source_type", *source_cols]
         raw_frame[beacon_cols].drop_duplicates(subset=["beacon_id"]).to_csv(run_dir / "beacon_parameters.csv", index=False)
@@ -117,7 +122,8 @@ def run_training(
             aligned_export.loc[split_idx, "split"] = split_name
         aligned_export.to_csv(run_dir / "aligned_dataset.csv", index=False)
         for label, idx in indices.items():
-            logger.info("%s: n=%d, trajectories=%d, beacons=%d", label, len(idx), aligned.iloc[idx].trajectory_id.nunique(), aligned.iloc[idx].beacon_id.nunique())
+            part = aligned.iloc[idx]
+            logger.info("%s: n=%d, trajectories=%d, beacons=%d", label, len(idx), part.trajectory_id.nunique(), part.beacon_id.nunique())
 
         corrector = NearFieldCorrector(train_cfg, cfg, feature_names=feature_names)
         corrector.fit(
@@ -125,8 +131,7 @@ def run_training(
             X[indices["val"]], Y[indices["val"]],
             sample_weight=weights[indices["train"]],
         )
-        history = pd.DataFrame(corrector.history_)
-        history.to_csv(run_dir / "training_history.csv", index=False)
+        pd.DataFrame(corrector.history_).to_csv(run_dir / "training_history.csv", index=False)
         corrector.save(run_dir)
         best_display = None if corrector.best_iteration_ is None else int(corrector.best_iteration_) + 1
         logger.info("Лучшая эпоха/итерация (нумерация с 1): %s", best_display)
@@ -134,23 +139,21 @@ def run_training(
         test_idx = indices["test"]
         test_rows = aligned.iloc[test_idx].reset_index(drop=True)
         true = test_rows[TRUE_COLUMNS].to_numpy(dtype=float)
-        dip = test_rows[DIP_COLUMNS].to_numpy(dtype=float)
+        dipole = test_rows[DIP_COLUMNS].to_numpy(dtype=float)
         delta_hat = corrector.predict_delta(X[test_idx], r_dip=test_rows["r_dip"].to_numpy(dtype=float))
-        corrected = dip + delta_hat
-        baseline_error = np.linalg.norm(true - dip, axis=1)
-        corrected_error = np.linalg.norm(true - corrected, axis=1)
+        corrected = dipole + delta_hat
         predictions = test_rows[["trajectory_id", "beacon_id", "sample_idx", "r_true", "r_dip"]].copy()
         predictions[["true_x", "true_y", "true_z"]] = true
-        predictions[["dip_x", "dip_y", "dip_z"]] = dip
+        predictions[["dip_x", "dip_y", "dip_z"]] = dipole
         predictions[["pred_delta_x", "pred_delta_y", "pred_delta_z"]] = delta_hat
         predictions[["corrected_x", "corrected_y", "corrected_z"]] = corrected
-        predictions["baseline_error_m"] = baseline_error
-        predictions["corrected_error_m"] = corrected_error
+        predictions["baseline_error_m"] = np.linalg.norm(true - dipole, axis=1)
+        predictions["corrected_error_m"] = np.linalg.norm(true - corrected, axis=1)
         predictions.to_csv(run_dir / "test_predictions.csv", index=False)
 
-        metrics = evaluate_predictions(true, dip, corrected)
+        metrics = evaluate_predictions(true, dipole, corrected)
         metrics.to_csv(run_dir / "test_metrics.csv", index=False)
-        bins = distance_bin_metrics(true, dip, corrected, n_bins=6, strategy="quantile")
+        bins = distance_bin_metrics(true, dipole, corrected, n_bins=6, strategy="quantile")
         bins.to_csv(run_dir / "distance_bins.csv", index=False)
         logger.info("Test metrics:\n%s", metrics.to_string(index=False))
         plots = visualize_run(run_dir)

@@ -1,4 +1,4 @@
-"""Единый интерфейс моделей компенсации остатка позиции."""
+"""Модели компенсации остатка позиции: CatBoost и PyTorch MLP."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from .config import MLConfig, TrainingConfig
+from .config import MLConfig, TrainingConfig, available_cpu_count
 
 logger = logging.getLogger(__name__)
 
@@ -19,20 +19,21 @@ def _build_torch_network(input_size: int, hidden_layers: tuple[int, ...], activa
 
     layers: list[Any] = []
     previous = input_size
-    act = nn.ReLU if activation == "relu" else nn.GELU
+    activation_class = nn.ReLU if activation == "relu" else nn.GELU
     for width in hidden_layers:
-        layers.extend([nn.Linear(previous, int(width)), act()])
+        layers.extend([nn.Linear(previous, int(width)), activation_class()])
         previous = int(width)
     layers.append(nn.Linear(previous, 3))
     return nn.Sequential(*layers)
 
 
 class NearFieldCorrector:
-    """CatBoost MultiRMSE или PyTorch MLP с общим API.
+    """CatBoost MultiRMSE или MLP с единым интерфейсом.
 
-    ``predict_delta`` всегда возвращает поправку в метрах. Для режима
-    ``target_mode='relative'`` масштабирование обратно на ``r_dip`` выполняется
-    внутри метода.
+    ``predict_delta`` всегда возвращает поправку в метрах в глобальной СК маяка.
+    CPU-параллелизм регулируется ``TrainingConfig.cpu_threads``; значение 0 не
+    ограничивает число потоков библиотеки. Для PyTorch поддерживается выбор
+    ``torch_device='cpu'|'cuda'`` без изменения остального API.
     """
 
     def __init__(
@@ -51,6 +52,7 @@ class NearFieldCorrector:
         self.history_: list[dict[str, float]] = []
         self.best_iteration_: int | None = None
         self.input_size_: int | None = None
+        self.device_: Any = None
 
     def fit(
         self,
@@ -86,21 +88,27 @@ class NearFieldCorrector:
     def _fit_catboost(self, Xtr, Ytr, Xv, Yv, weights) -> None:
         try:
             from catboost import CatBoostRegressor
-        except ImportError as exc:  # pragma: no cover - зависит от установки extras
-            raise ImportError("Для модели CatBoost установите `pip install mag-nav[ml]`") from exc
+        except ImportError as exc:  # pragma: no cover
+            raise ImportError("Для CatBoost установите `pip install -e '.[ml]'`") from exc
         cfg = self.training_config
-        model = CatBoostRegressor(
-            loss_function="MultiRMSE",
-            eval_metric="MultiRMSE",
-            iterations=cfg.catboost_iterations,
-            learning_rate=cfg.catboost_learning_rate,
-            depth=cfg.catboost_depth,
-            random_seed=cfg.random_seed,
-            allow_writing_files=False,
-            verbose=100 if cfg.verbose else False,
-        )
+        params: dict[str, Any] = {
+            "loss_function": "MultiRMSE",
+            "eval_metric": "MultiRMSE",
+            "iterations": cfg.catboost_iterations,
+            "learning_rate": cfg.catboost_learning_rate,
+            "depth": cfg.catboost_depth,
+            "random_seed": cfg.random_seed,
+            "allow_writing_files": False,
+            "thread_count": cfg.cpu_threads if cfg.cpu_threads > 0 else -1,
+            "task_type": cfg.catboost_task_type,
+            "verbose": 100 if cfg.verbose else False,
+        }
+        if cfg.catboost_devices:
+            params["devices"] = cfg.catboost_devices
+        model = CatBoostRegressor(**params)
         model.fit(
-            Xtr, Ytr,
+            Xtr,
+            Ytr,
             sample_weight=weights,
             eval_set=(Xv, Yv),
             early_stopping_rounds=cfg.catboost_early_stopping_rounds,
@@ -113,8 +121,7 @@ class NearFieldCorrector:
         learn = self._first_metric(results.get("learn", {}))
         validation = self._first_metric(results.get("validation", {}))
         self.history_ = []
-        n_steps = max(len(learn), len(validation))
-        for index in range(n_steps):
+        for index in range(max(len(learn), len(validation))):
             train_loss = float(learn[index]) if index < len(learn) else float("nan")
             val_loss = float(validation[index]) if index < len(validation) else float("nan")
             self.history_.append({
@@ -125,24 +132,38 @@ class NearFieldCorrector:
                 "val_rmse": val_loss,
                 "best_iteration": float(self.best_iteration_ + 1),
             })
+        logger.info(
+            "CatBoost завершён: task_type=%s, thread_count=%s, best_iteration=%d",
+            cfg.catboost_task_type,
+            params["thread_count"],
+            self.best_iteration_ + 1,
+        )
 
     @staticmethod
     def _first_metric(results: dict[str, list[float]]) -> list[float]:
         if not results:
             return []
-        return [float(v) for v in next(iter(results.values()))]
+        return [float(value) for value in next(iter(results.values()))]
 
     def _fit_mlp(self, Xtr, Ytr, Xv, Yv, weights) -> None:
         try:
             import torch
             from sklearn.preprocessing import StandardScaler
             from torch.utils.data import DataLoader, TensorDataset
-        except ImportError as exc:  # pragma: no cover - зависит от установки extras
-            raise ImportError("Для MLP установите `pip install mag-nav[ml]") from exc
+        except ImportError as exc:  # pragma: no cover
+            raise ImportError("Для MLP установите `pip install -e '.[ml]'`") from exc
         cfg = self.training_config
         torch.manual_seed(cfg.random_seed)
         np.random.seed(cfg.random_seed)
-        torch.set_num_threads(max(1, min(4, torch.get_num_threads())))
+        # По умолчанию используем все CPU, доступные процессу. Нет лимита в
+        # 4 потока; cpu_threads позволяет явно ограничить их при необходимости.
+        torch.set_num_threads(cfg.cpu_threads if cfg.cpu_threads > 0 else available_cpu_count())
+        if cfg.torch_device == "cuda":
+            if not torch.cuda.is_available():
+                raise RuntimeError("Запрошен torch_device='cuda', но CUDA недоступна в PyTorch")
+            self.device_ = torch.device("cuda")
+        else:
+            self.device_ = torch.device("cpu")
 
         self.scaler_x = StandardScaler().fit(Xtr)
         self.scaler_y = StandardScaler().fit(Ytr)
@@ -154,39 +175,48 @@ class NearFieldCorrector:
         weights /= max(float(weights.mean()), 1e-12)
 
         dataset = TensorDataset(
-            torch.from_numpy(Xtr_scaled),
-            torch.from_numpy(Ytr_scaled),
-            torch.from_numpy(weights),
+            torch.from_numpy(Xtr_scaled), torch.from_numpy(Ytr_scaled), torch.from_numpy(weights)
         )
         generator = torch.Generator().manual_seed(cfg.random_seed)
         loader = DataLoader(
-            dataset, batch_size=min(cfg.batch_size, len(dataset)), shuffle=True, generator=generator
+            dataset,
+            batch_size=min(cfg.batch_size, len(dataset)),
+            shuffle=True,
+            generator=generator,
+            num_workers=cfg.dataloader_num_workers,
+            pin_memory=self.device_.type == "cuda",
+            persistent_workers=cfg.dataloader_num_workers > 0,
         )
-        self.model = _build_torch_network(Xtr.shape[1], tuple(cfg.hidden_layers), cfg.activation)
+        self.model = _build_torch_network(Xtr.shape[1], tuple(cfg.hidden_layers), cfg.activation).to(self.device_)
         optimizer = torch.optim.Adam(self.model.parameters(), lr=cfg.learning_rate)
-        xtr_tensor = torch.from_numpy(Xtr_scaled)
-        ytr_tensor = torch.from_numpy(Ytr_scaled)
-        xv_tensor = torch.from_numpy(Xv_scaled)
-        yv_tensor = torch.from_numpy(Yv_scaled)
+        xtr_tensor = torch.from_numpy(Xtr_scaled).to(self.device_)
+        xv_tensor = torch.from_numpy(Xv_scaled).to(self.device_)
         best_state = None
         best_val = float("inf")
         wait = 0
         self.history_ = []
+        logger.info(
+            "PyTorch MLP: device=%s, torch_threads=%d, dataloader_workers=%d",
+            self.device_, torch.get_num_threads(), cfg.dataloader_num_workers,
+        )
 
-        def target_units_rmse(x_tensor, y_tensor, original_y, target_weights=None) -> float:
+        def rmse_in_meters(x_tensor, original_y, sample_weights=None) -> float:
             self.model.eval()
             with torch.no_grad():
-                pred_scaled = self.model(x_tensor).cpu().numpy()
-            pred = self.scaler_y.inverse_transform(pred_scaled)
-            sq = np.sum((original_y - pred) ** 2, axis=1)
-            if target_weights is None:
-                return float(np.sqrt(np.mean(sq)))
-            ww = np.asarray(target_weights, dtype=np.float64)
-            return float(np.sqrt(np.sum(ww * sq) / max(ww.sum(), 1e-12)))
+                pred_scaled = self.model(x_tensor).detach().cpu().numpy()
+            prediction = self.scaler_y.inverse_transform(pred_scaled)
+            squared_error = np.sum((original_y - prediction) ** 2, axis=1)
+            if sample_weights is None:
+                return float(np.sqrt(np.mean(squared_error)))
+            ww = np.asarray(sample_weights, dtype=np.float64)
+            return float(np.sqrt(np.sum(ww * squared_error) / max(ww.sum(), 1e-12)))
 
         for epoch in range(1, cfg.epochs + 1):
             self.model.train()
             for batch_x, batch_y, batch_w in loader:
+                batch_x = batch_x.to(self.device_, non_blocking=True)
+                batch_y = batch_y.to(self.device_, non_blocking=True)
+                batch_w = batch_w.to(self.device_, non_blocking=True)
                 optimizer.zero_grad(set_to_none=True)
                 prediction = self.model(batch_x)
                 per_example = torch.sum((prediction - batch_y) ** 2, dim=1)
@@ -194,8 +224,8 @@ class NearFieldCorrector:
                 loss.backward()
                 optimizer.step()
 
-            train_rmse = target_units_rmse(xtr_tensor, ytr_tensor, Ytr, weights)
-            val_rmse = target_units_rmse(xv_tensor, yv_tensor, Yv)
+            train_rmse = rmse_in_meters(xtr_tensor, Ytr, weights)
+            val_rmse = rmse_in_meters(xv_tensor, Yv)
             self.history_.append({
                 "epoch": float(epoch),
                 "train_loss": train_rmse,
@@ -225,7 +255,7 @@ class NearFieldCorrector:
                 row["best_iteration"] = float((self.best_iteration_ or 0) + 1)
 
     def predict_target(self, X: ArrayLike) -> NDArray[np.float64]:
-        """Предсказать target в единицах обучающей цели (до перевода в метры)."""
+        """Предсказать target в единицах обучающей цели."""
         if self.model is None:
             raise RuntimeError("Модель ещё не обучена или не загружена")
         arr = np.asarray(X, dtype=np.float64)
@@ -237,14 +267,15 @@ class NearFieldCorrector:
             return np.asarray(self.model.predict(arr), dtype=np.float64).reshape(-1, 3)
         import torch
 
+        if self.device_ is None:
+            self.device_ = next(self.model.parameters()).device
         scaled = self.scaler_x.transform(arr).astype(np.float32)
-        self.model.eval()
         with torch.no_grad():
-            pred_scaled = self.model(torch.from_numpy(scaled)).cpu().numpy()
+            pred_scaled = self.model(torch.from_numpy(scaled).to(self.device_)).detach().cpu().numpy()
         return np.asarray(self.scaler_y.inverse_transform(pred_scaled), dtype=np.float64)
 
     def predict_delta(self, X: ArrayLike, r_dip: ArrayLike | None = None) -> NDArray[np.float64]:
-        """Предсказать вектор поправки в метрах в глобальной СК маяка."""
+        """Предсказать поправку в метрах в системе координат маяка."""
         arr = np.asarray(X, dtype=np.float64)
         if arr.ndim == 1:
             arr = arr.reshape(1, -1)
@@ -257,7 +288,7 @@ class NearFieldCorrector:
         return prediction
 
     def save(self, directory: str | Path) -> Path:
-        """Сохранить обученную модель и все артефакты для воспроизводимого inference."""
+        """Сохранить обученную модель, историю и метаданные."""
         if self.model is None:
             raise RuntimeError("Нельзя сохранить необученную модель")
         import joblib
@@ -270,15 +301,13 @@ class NearFieldCorrector:
         else:
             import torch
 
-            torch.save(
-                {
-                    "state_dict": self.model.state_dict(),
-                    "input_size": self.input_size_,
-                    "hidden_layers": list(self.training_config.hidden_layers),
-                    "activation": self.training_config.activation,
-                },
-                path / "model.pt",
-            )
+            state_cpu = {key: value.detach().cpu() for key, value in self.model.state_dict().items()}
+            torch.save({
+                "state_dict": state_cpu,
+                "input_size": self.input_size_,
+                "hidden_layers": list(self.training_config.hidden_layers),
+                "activation": self.training_config.activation,
+            }, path / "model.pt")
             joblib.dump({"scaler_x": self.scaler_x, "scaler_y": self.scaler_y}, path / "scalers.joblib")
         if self.history_:
             import pandas as pd
@@ -297,7 +326,7 @@ class NearFieldCorrector:
 
     @classmethod
     def load(cls, directory: str | Path) -> "NearFieldCorrector":
-        """Восстановить модель и scaler-ы из каталога, созданного ``save``."""
+        """Загрузить модель. Сохранённая на CUDA модель может работать на CPU."""
         import joblib
 
         path = Path(directory)
@@ -320,10 +349,12 @@ class NearFieldCorrector:
 
             bundle = torch.load(path / "model.pt", map_location="cpu", weights_only=True)
             obj.input_size_ = int(bundle["input_size"])
-            obj.model = _build_torch_network(
-                obj.input_size_, tuple(bundle["hidden_layers"]), bundle["activation"]
-            )
+            obj.model = _build_torch_network(obj.input_size_, tuple(bundle["hidden_layers"]), bundle["activation"])
             obj.model.load_state_dict(bundle["state_dict"])
+            obj.device_ = torch.device("cpu")
+            if training_config.torch_device == "cuda" and torch.cuda.is_available():
+                obj.device_ = torch.device("cuda")
+                obj.model.to(obj.device_)
             obj.model.eval()
             scalers = joblib.load(path / "scalers.joblib")
             obj.scaler_x, obj.scaler_y = scalers["scaler_x"], scalers["scaler_y"]
