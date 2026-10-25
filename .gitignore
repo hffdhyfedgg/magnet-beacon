@@ -1,9 +1,5 @@
-tmp/
-dev-with_antigravity/
-.agentic/
+*.xz
+__pycache__/
 .venv/
 
-*.png
-*.bmp
-*.jpg
-*.jpeg
+
