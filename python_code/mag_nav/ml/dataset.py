@@ -1,12 +1,13 @@
 """Получение обучающих записей из существующего API симулятора."""
+
 from __future__ import annotations
 
-from concurrent.futures import ProcessPoolExecutor
+import logging
 import multiprocessing as mp
+import pickle
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
-import logging
-import pickle
 from typing import Any
 
 import numpy as np
@@ -21,6 +22,7 @@ from ..sim.scenario import Scenario
 from ..sim.trajectory import line, random_first_octant
 from ..source.base import MagneticSource
 from .config import MLConfig, available_cpu_count
+from .geometry import bounding_radius
 from .source_factory import make_source
 
 logger = logging.getLogger(__name__)
@@ -71,8 +73,18 @@ def _frame_alignment(rng: np.random.Generator) -> RotationMatrix:
 def _generate_trajectory_records(task: tuple) -> list[dict[str, Any]]:
     """Worker-функция уровня модуля, совместимая с multiprocessing spawn."""
     (
-        source, desc_names, desc_values, beacon_idx, trajectory_idx, seed,
-        n_points, r_min, r_max, noise_sigma, n_harmonic, eps,
+        source,
+        desc_names,
+        desc_values,
+        beacon_idx,
+        trajectory_idx,
+        seed,
+        n_points,
+        r_min,
+        r_max,
+        noise_sigma,
+        n_harmonic,
+        eps,
     ) = task
     rng = np.random.default_rng(seed)
     endpoints = random_first_octant(2, r_min, r_max, rng=rng, origin=np.zeros(3))
@@ -115,21 +127,31 @@ def _generate_trajectory_records(task: tuple) -> list[dict[str, Any]]:
             "solver_reason": int(sim.solution.reasons[sample_idx]),
             "solver_r": float(sim.solution.r[sample_idx]),
             "solver_uvw_norm": float(sim.solution.uvw_norm[sample_idx]),
-            "true_x": p_t[0], "true_y": p_t[1], "true_z": p_t[2],
-            "dip_x": p_d[0], "dip_y": p_d[1], "dip_z": p_d[2],
+            "true_x": p_t[0],
+            "true_y": p_t[1],
+            "true_z": p_t[2],
+            "dip_x": p_d[0],
+            "dip_y": p_d[1],
+            "dip_z": p_d[2],
             "dip_r": r_dip[sample_idx],
             "dip_inv_r": 1.0 / (r_dip[sample_idx] + eps),
             "dip_inv_r2": 1.0 / (r_dip[sample_idx] ** 2 + eps),
-            "r_true": r_true[sample_idx], "r_dip": r_dip[sample_idx],
-            "delta_x": delta[0], "delta_y": delta[1], "delta_z": delta[2],
+            "r_true": r_true[sample_idx],
+            "r_dip": r_dip[sample_idx],
+            "delta_x": delta[0],
+            "delta_y": delta[1],
+            "delta_z": delta[2],
             "S_aa": invariants.asq[sample_idx],
             "S_bb": invariants.bsq[sample_idx],
             "S_ab": invariants.ab[sample_idx],
             "log_S_aa": np.log(max(float(invariants.asq[sample_idx]), eps)),
             "log_S_bb": np.log(max(float(invariants.bsq[sample_idx]), eps)),
-            "a_x": a[sample_idx, 0], "b_x": b[sample_idx, 0],
-            "a_y": a[sample_idx, 1], "b_y": b[sample_idx, 1],
-            "a_z": a[sample_idx, 2], "b_z": b[sample_idx, 2],
+            "a_x": a[sample_idx, 0],
+            "b_x": b[sample_idx, 0],
+            "a_y": a[sample_idx, 1],
+            "b_y": b[sample_idx, 1],
+            "a_z": a[sample_idx, 2],
+            "b_z": b[sample_idx, 2],
         }
         for name, value in zip(desc_names, desc_values, strict=True):
             row[name] = float(value)
@@ -185,10 +207,22 @@ def generate_dataset(
         for trajectory_idx in range(n_trajectories):
             seed = int(child_seeds[child_index].generate_state(1, dtype=np.uint32)[0])
             child_index += 1
-            tasks.append((
-                source, descriptor_names, descriptor_values, beacon_idx, trajectory_idx, seed,
-                n_points_per_trajectory, r_min, r_max, relative_noise_sigma, n_harmonic, cfg.eps,
-            ))
+            tasks.append(
+                (
+                    source,
+                    descriptor_names,
+                    descriptor_values,
+                    beacon_idx,
+                    trajectory_idx,
+                    seed,
+                    n_points_per_trajectory,
+                    r_min,
+                    r_max,
+                    relative_noise_sigma,
+                    n_harmonic,
+                    cfg.eps,
+                )
+            )
 
     requested_workers = cfg.n_workers
     if requested_workers == 0:
@@ -200,18 +234,22 @@ def generate_dataset(
     # переключаемся на последовательный режим, не ломая генерацию данных.
     if worker_count > 1:
         try:
-            for source_task in tasks[::max(1, len(tasks) // max(1, beacon_count))]:
+            for source_task in tasks[:: max(1, len(tasks) // max(1, beacon_count))]:
                 pickle.dumps(source_task[0])
         except Exception as exc:
             logger.warning(
                 "Источник не сериализуется для multiprocessing (%r); "
-                "генерация будет выполнена последовательно.", exc
+                "генерация будет выполнена последовательно.",
+                exc,
             )
             worker_count = 1
 
     logger.info(
         "Генерация датасета: trajectories=%d, beacons=%d, workers=%d (requested=%d)",
-        len(tasks), beacon_count, worker_count, cfg.n_workers,
+        len(tasks),
+        beacon_count,
+        worker_count,
+        cfg.n_workers,
     )
     if worker_count == 1:
         results = map(_generate_trajectory_records, tasks)
@@ -220,7 +258,9 @@ def generate_dataset(
         # map возвращает результаты в порядке исходных задач; порядок строк и
         # воспроизводимость не зависят от того, какой процесс завершился первым.
         chunksize = max(1, len(tasks) // (worker_count * 4))
-        with ProcessPoolExecutor(max_workers=worker_count, mp_context=mp.get_context("spawn")) as pool:
+        with ProcessPoolExecutor(
+            max_workers=worker_count, mp_context=mp.get_context("spawn")
+        ) as pool:
             results = pool.map(_generate_trajectory_records, tasks, chunksize=chunksize)
             records = [row for trajectory_rows in results for row in trajectory_rows]
     frame = pd.DataFrame.from_records(records)
@@ -247,7 +287,9 @@ class FeatureExtractor:
         self,
         raw_frame: pd.DataFrame,
         eligible_frame: pd.DataFrame,
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], pd.DataFrame, list[str]]:
+    ) -> tuple[
+        NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], pd.DataFrame, list[str]
+    ]:
         """Вернуть ``X, Y, sample_weight, aligned_rows, feature_names``."""
         frame_cols = self.frame_feature_columns
         absent = sorted(set(frame_cols) - set(raw_frame.columns))
@@ -255,7 +297,11 @@ class FeatureExtractor:
             raise ValueError(f"В датасете отсутствуют признаки: {absent}")
         if self.config.include_beacon_params:
             beacon_cols = sorted(
-                [c for c in raw_frame.columns if c.startswith("source_") and pd.api.types.is_numeric_dtype(raw_frame[c])],
+                [
+                    c
+                    for c in raw_frame.columns
+                    if c.startswith("source_") and pd.api.types.is_numeric_dtype(raw_frame[c])
+                ],
                 key=lambda s: (s.split("_")[-1].isdigit(), s),
             )
         else:
@@ -265,9 +311,16 @@ class FeatureExtractor:
         y_rows: list[NDArray[np.float64]] = []
         weight_rows: list[float] = []
         metadata_rows: list[pd.Series] = []
-        feature_names = [f"t{offset}_{name}" for offset in range(self.config.window_size) for name in frame_cols]
+        feature_names = [
+            f"t{offset}_{name}" for offset in range(self.config.window_size) for name in frame_cols
+        ]
         feature_names.extend(beacon_cols)
-        eligible_keys = set(zip(eligible_frame["trajectory_id"].astype(str), eligible_frame["sample_idx"].astype(int)))
+        eligible_keys = set(
+            zip(
+                eligible_frame["trajectory_id"].astype(str),
+                eligible_frame["sample_idx"].astype(int),
+            )
+        )
 
         for trajectory_id, sequence in raw_frame.groupby("trajectory_id", sort=False):
             sequence = sequence.sort_values("sample_idx", kind="stable").reset_index(drop=True)
@@ -275,7 +328,9 @@ class FeatureExtractor:
             by_idx = {int(idx): sequence.iloc[pos] for pos, idx in enumerate(indices)}
             sequence_features = sequence[frame_cols].to_numpy(dtype=np.float64)
             finite_rows = np.all(np.isfinite(sequence_features), axis=1)
-            valid_rows = sequence.get("solver_valid", pd.Series(True, index=sequence.index)).to_numpy(bool)
+            valid_rows = sequence.get(
+                "solver_valid", pd.Series(True, index=sequence.index)
+            ).to_numpy(bool)
             acceptable_first = np.flatnonzero(finite_rows & valid_rows)
             if acceptable_first.size == 0:
                 acceptable_first = np.flatnonzero(finite_rows)
@@ -295,7 +350,9 @@ class FeatureExtractor:
                     if wanted < int(indices[0]):
                         wanted = first_valid_idx
                     hist_row = by_idx.get(wanted)
-                    if hist_row is None or not np.all(np.isfinite(hist_row[frame_cols].to_numpy(dtype=float))):
+                    if hist_row is None or not np.all(
+                        np.isfinite(hist_row[frame_cols].to_numpy(dtype=float))
+                    ):
                         previous = [int(idx) for idx in indices if idx <= wanted]
                         hist_row = None
                         for prev_idx in reversed(previous):
@@ -309,7 +366,9 @@ class FeatureExtractor:
                 if beacon_cols:
                     frame_window.extend(row[beacon_cols].to_numpy(dtype=np.float64).tolist())
                 x_rows.append(np.asarray(frame_window, dtype=np.float64))
-                delta = row[TRUE_COLUMNS].to_numpy(dtype=np.float64) - row[DIP_COLUMNS].to_numpy(dtype=np.float64)
+                delta = row[TRUE_COLUMNS].to_numpy(dtype=np.float64) - row[DIP_COLUMNS].to_numpy(
+                    dtype=np.float64
+                )
                 if self.config.target_mode == "relative":
                     delta = delta / max(float(row["r_dip"]), self.config.eps)
                 y_rows.append(delta)
