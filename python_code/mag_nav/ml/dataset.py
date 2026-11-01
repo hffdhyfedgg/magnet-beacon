@@ -111,6 +111,7 @@ def _generate_trajectory_records(task: tuple) -> list[dict[str, Any]]:
     p_dip = np.asarray(sim.estimated_positions, dtype=np.float64)
     r_true = safe_norm(p_true, axis=-1)
     r_dip = safe_norm(p_dip, axis=-1)
+    src_s_val = float(bounding_radius(source))
     trajectory_id = f"traj-b{beacon_idx:04d}-{trajectory_idx:05d}"
     beacon_id = f"beacon-{beacon_idx:04d}"
     rows: list[dict[str, Any]] = []
@@ -136,6 +137,7 @@ def _generate_trajectory_records(task: tuple) -> list[dict[str, Any]]:
             "dip_r": r_dip[sample_idx],
             "dip_inv_r": 1.0 / (r_dip[sample_idx] + eps),
             "dip_inv_r2": 1.0 / (r_dip[sample_idx] ** 2 + eps),
+            "src_s": src_s_val,
             "r_true": r_true[sample_idx],
             "r_dip": r_dip[sample_idx],
             "delta_x": delta[0],
