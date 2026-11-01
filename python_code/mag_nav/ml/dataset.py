@@ -381,6 +381,11 @@ class FeatureExtractor:
                 )
                 if self.config.target_mode == "relative":
                     delta = delta / max(float(row["r_dip"]), self.config.eps)
+                elif self.config.target_mode == "envelope":
+                    s = float(row["src_s"])
+                    r = max(float(row["r_dip"]), self.config.eps)
+                    env = s ** 2 / r
+                    delta = delta / env
                 y_rows.append(delta)
                 radius = max(float(row["r_dip"]), self.config.eps)
                 weight_rows.append(radius ** (-self.config.sample_weight_alpha))
