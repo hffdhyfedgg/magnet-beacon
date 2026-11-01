@@ -179,7 +179,7 @@ class NearFieldCorrector:
             return []
         return [float(value) for value in next(iter(results.values()))]
 
-    def _fit_mlp(self, Xtr, Ytr, Xv, Yv, weights) -> None:
+    def _fit_mlp(self, Xtr, Ytr, Xv, Yv, weights, *, val_groups=None) -> None:
         try:
             import torch
             from sklearn.preprocessing import StandardScaler
@@ -234,7 +234,7 @@ class NearFieldCorrector:
             self.device_, torch.get_num_threads(), cfg.dataloader_num_workers,
         )
 
-        def rmse_in_meters(x_tensor, original_y, sample_weights=None) -> float:
+        def _plain_rmse(x_tensor, original_y, sample_weights=None) -> float:
             self.model.eval()
             with torch.no_grad():
                 pred_scaled = self.model(x_tensor).detach().cpu().numpy()
@@ -244,6 +244,29 @@ class NearFieldCorrector:
                 return float(np.sqrt(np.mean(squared_error)))
             ww = np.asarray(sample_weights, dtype=np.float64)
             return float(np.sqrt(np.sum(ww * squared_error) / max(ww.sum(), 1e-12)))
+
+        def _stratified_rmse(x_tensor, original_y) -> float:
+            """p90 / max / mean по пер-групповым RMSE (в тех же единицах цели)."""
+            self.model.eval()
+            with torch.no_grad():
+                pred_scaled = self.model(x_tensor).detach().cpu().numpy()
+            prediction = self.scaler_y.inverse_transform(pred_scaled)
+            err = np.linalg.norm(original_y - prediction, axis=1)
+            if val_groups is None:
+                return float(np.sqrt(np.mean(err ** 2)))
+            uniq = np.unique(val_groups)
+            per_g = np.array([
+                float(np.sqrt(np.mean(err[val_groups == g] ** 2)))
+                for g in uniq if np.sum(val_groups == g) > 0
+            ])
+            if per_g.size == 0:
+                return float("nan")
+            metric = self.training_config.val_metric
+            if metric == "max":
+                return float(per_g.max())
+            if metric == "p90":
+                return float(np.percentile(per_g, 90))
+            return float(per_g.mean())
 
         for epoch in range(1, cfg.epochs + 1):
             self.model.train()
@@ -258,28 +281,43 @@ class NearFieldCorrector:
                 loss.backward()
                 optimizer.step()
 
-            train_rmse = rmse_in_meters(xtr_tensor, Ytr, weights)
-            val_rmse = rmse_in_meters(xv_tensor, Yv)
+            train_rmse = _plain_rmse(xtr_tensor, Ytr, weights)
+            val_rmse_mean = _plain_rmse(xv_tensor, Yv)
+            val_metric_val = (
+                val_rmse_mean
+                if cfg.val_metric == "mean"
+                else _stratified_rmse(xv_tensor, Yv)
+            )
             self.history_.append({
                 "epoch": float(epoch),
                 "train_loss": train_rmse,
-                "val_loss": val_rmse,
+                "val_loss": val_metric_val,
                 "train_rmse": train_rmse,
-                "val_rmse": val_rmse,
-                "best_iteration": float(epoch if val_rmse < best_val else (self.best_iteration_ or epoch)),
+                "val_rmse": val_rmse_mean,
+                "val_metric": val_metric_val,
+                "best_iteration": float(epoch if val_metric_val < best_val else (self.best_iteration_ or epoch)),
             })
             if cfg.verbose and (epoch == 1 or epoch % 10 == 0):
-                logger.info("MLP epoch %d/%d train_RMSE=%.6g val_RMSE=%.6g", epoch, cfg.epochs, train_rmse, val_rmse)
-            if val_rmse < best_val - cfg.min_delta:
-                best_val = val_rmse
+                logger.info(
+                    "MLP epoch %d/%d  train_RMSE=%.6g  val_RMSE=%.6g  val_metric(%s)=%.6g",
+                    epoch, cfg.epochs, train_rmse, val_rmse_mean,
+                    cfg.val_metric, val_metric_val,
+                )
+            if val_metric_val < best_val - cfg.min_delta:
+                best_val = val_metric_val
                 wait = 0
                 self.best_iteration_ = epoch - 1
-                best_state = {key: value.detach().cpu().clone() for key, value in self.model.state_dict().items()}
+                best_state = {
+                    k: v.detach().cpu().clone() for k, v in self.model.state_dict().items()
+                }
             else:
                 wait += 1
                 if wait >= cfg.patience:
                     if cfg.verbose:
-                        logger.info("Early stopping на эпохе %d; лучшая эпоха=%d", epoch, (self.best_iteration_ or 0) + 1)
+                        logger.info(
+                            "Early stopping на эпохе %d; лучшая эпоха=%d",
+                            epoch, (self.best_iteration_ or 0) + 1,
+                        )
                     break
         if best_state is not None:
             self.model.load_state_dict(best_state)
