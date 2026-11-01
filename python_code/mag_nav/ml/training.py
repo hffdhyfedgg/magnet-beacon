@@ -12,6 +12,7 @@ import pandas as pd
 
 from .config import MLConfig, TrainingConfig, available_cpu_count
 from .dataset import DIP_COLUMNS, TRUE_COLUMNS, FeatureExtractor, generate_dataset
+from .geometry import bounding_radius
 from .metrics import distance_bin_metrics, evaluate_predictions
 from .models import NearFieldCorrector
 from .preprocessing import annotate_filtering
