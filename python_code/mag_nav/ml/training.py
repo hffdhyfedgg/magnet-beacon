@@ -140,9 +140,13 @@ def run_training(
         test_rows = aligned.iloc[test_idx].reset_index(drop=True)
         true = test_rows[TRUE_COLUMNS].to_numpy(dtype=float)
         dipole = test_rows[DIP_COLUMNS].to_numpy(dtype=float)
-        delta_hat = corrector.predict_delta(X[test_idx], r_dip=test_rows["r_dip"].to_numpy(dtype=float))
+        delta_hat = corrector.predict_delta(
+            X[test_idx],
+            r_dip=test_rows["r_dip"].to_numpy(dtype=float),
+            src_s=test_rows["src_s"].to_numpy(dtype=float),
+        )
         corrected = dipole + delta_hat
-        predictions = test_rows[["trajectory_id", "beacon_id", "sample_idx", "r_true", "r_dip"]].copy()
+        predictions = test_rows[["trajectory_id", "beacon_id", "sample_idx", "r_true", "r_dip", "src_s"]].copy()
         predictions[["true_x", "true_y", "true_z"]] = true
         predictions[["dip_x", "dip_y", "dip_z"]] = dipole
         predictions[["pred_delta_x", "pred_delta_y", "pred_delta_z"]] = delta_hat
