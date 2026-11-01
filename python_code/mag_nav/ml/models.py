@@ -410,7 +410,8 @@ class NearFieldCorrector:
                 )
             if s_arr.size != len(arr) or r_arr.size != len(arr):
                 raise ValueError("src_s/r_dip должны содержать по одному значению на пример")
-            env = (s_arr ** 2) / np.maximum(r_arr, 1e-9)
+            k_min = float(getattr(self.feature_config, "shell_k_min", 1.1))
+            env = (s_arr ** 2) / np.maximum(r_arr, k_min * np.maximum(s_arr, 1e-12))
             delta = prediction * env[:, None]
 
             # страховочный кламп |δ| ≤ u_max · env — «пол сети» не выходит за
