@@ -126,10 +126,12 @@ def run_training(
             logger.info("%s: n=%d, trajectories=%d, beacons=%d", label, len(idx), part.trajectory_id.nunique(), part.beacon_id.nunique())
 
         corrector = NearFieldCorrector(train_cfg, cfg, feature_names=feature_names)
+        val_groups = aligned.iloc[indices["val"]][train_cfg.val_group].astype(str).to_numpy()
         corrector.fit(
             X[indices["train"]], Y[indices["train"]],
             X[indices["val"]], Y[indices["val"]],
             sample_weight=weights[indices["train"]],
+            val_groups=val_groups,
         )
         pd.DataFrame(corrector.history_).to_csv(run_dir / "training_history.csv", index=False)
         corrector.save(run_dir)
