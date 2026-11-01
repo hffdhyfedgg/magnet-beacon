@@ -14,4 +14,7 @@ def bounding_radius(source: object) -> float:
     """
     if hasattr(source, "length") and hasattr(source, "radius"):
         return float(np.hypot(0.5 * float(source.length), float(source.radius)))
-    return float(getattr(source, "bounding_radius", 0.0))
+    raise ValueError(
+        f"bounding_radius: источник {type(source).__name__!r} не имеет "
+        f"ни пары (length, radius), ни атрибута 'bounding_radius'"
+    )
