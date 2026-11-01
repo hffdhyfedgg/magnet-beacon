@@ -200,7 +200,7 @@ def generate_dataset(
     descriptor_schema: list[str] | None = None
 
     for beacon_idx in range(beacon_count):
-        source = make_source(beacon_idx, cfg.random_seed)
+        source = make_source(beacon_idx, cfg.random_seed, sobol_beacon_params)
         descriptor_names, descriptor_values = source_descriptor(source)
         if descriptor_schema is None:
             descriptor_schema = descriptor_names
