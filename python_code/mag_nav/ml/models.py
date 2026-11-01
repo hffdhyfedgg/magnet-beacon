@@ -53,6 +53,7 @@ class NearFieldCorrector:
         self.best_iteration_: int | None = None
         self.input_size_: int | None = None
         self.device_: Any = None
+        self.u_max_: float | None = None
 
     def fit(
         self,
@@ -78,6 +79,12 @@ class NearFieldCorrector:
             raise ValueError("sample_weight должен быть конечным, неотрицательным и ненулевым")
         weights = weights / max(float(weights.mean()), 1e-12)
         self.input_size_ = int(Xtr.shape[1])
+
+        if self.feature_config.target_mode == "envelope":
+            norms = np.linalg.norm(Ytr, axis=1)
+            self.u_max_ = float(norms.max()) if norms.size else None
+        else:
+            self.u_max_ = None
 
         if self.training_config.model_type == "catboost":
             self._fit_catboost(Xtr, Ytr, Xv, Yv, weights)
@@ -137,6 +144,21 @@ class NearFieldCorrector:
             cfg.catboost_task_type,
             params["thread_count"],
             self.best_iteration_ + 1,
+        )
+
+    def _feature_index(self, name: str) -> int:
+        if name in self.feature_names:
+            return self.feature_names.index(name)
+        for prefix in ("t0_",):
+            candidate = prefix + name
+            if candidate in self.feature_names:
+                return self.feature_names.index(candidate)
+        for i, f in enumerate(self.feature_names):
+            if f == name or f.endswith("_" + name):
+                return i
+        raise ValueError(
+            f"Признак {name!r} не найден в feature_names "
+            f"(первые 5: {self.feature_names[:5]}…)"
         )
 
     @staticmethod
@@ -320,6 +342,7 @@ class NearFieldCorrector:
             "feature_names": self.feature_names,
             "input_size": self.input_size_,
             "best_iteration": self.best_iteration_,
+            "u_max": self.u_max_,
         }
         (path / "model_metadata.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
         return path
@@ -339,6 +362,7 @@ class NearFieldCorrector:
         obj = cls(training_config, feature_config, feature_names=metadata.get("feature_names", []))
         obj.input_size_ = metadata.get("input_size")
         obj.best_iteration_ = metadata.get("best_iteration")
+        obj.u_max_ = metadata.get("u_max")
         if metadata["model_type"] == "catboost":
             from catboost import CatBoostRegressor
 
