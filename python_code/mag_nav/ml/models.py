@@ -63,6 +63,7 @@ class NearFieldCorrector:
         Y_val: ArrayLike,
         *,
         sample_weight: ArrayLike | None = None,
+        val_groups: ArrayLike | None = None,
     ) -> "NearFieldCorrector":
         Xtr = np.asarray(X_train, dtype=np.float64)
         Ytr = np.asarray(Y_train, dtype=np.float64).reshape(-1, 3)
@@ -86,10 +87,21 @@ class NearFieldCorrector:
         else:
             self.u_max_ = None
 
+        if val_groups is not None:
+            val_groups = np.asarray(val_groups)
+            if val_groups.shape[0] != len(Xv):
+                raise ValueError("val_groups должен содержать одну метку на пример X_val")
+
         if self.training_config.model_type == "catboost":
+            if val_groups is not None and self.training_config.val_metric != "mean":
+                logger.warning(
+                    "CatBoost MultiRMSE не поддерживает стратифицированный early "
+                    "stopping; val_metric=%s будет проигнорирован.",
+                    self.training_config.val_metric,
+                )
             self._fit_catboost(Xtr, Ytr, Xv, Yv, weights)
         else:
-            self._fit_mlp(Xtr, Ytr, Xv, Yv, weights)
+            self._fit_mlp(Xtr, Ytr, Xv, Yv, weights, val_groups=val_groups)
         return self
 
     def _fit_catboost(self, Xtr, Ytr, Xv, Yv, weights) -> None:
