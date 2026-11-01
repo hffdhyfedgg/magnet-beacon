@@ -86,17 +86,23 @@ def run_training(
         logger.info("MLConfig=%s", cfg)
         logger.info("TrainingConfig=%s", train_cfg)
 
+        s = bounding_radius(SOURCE_FACTORY)
+        r_min_eff = cfg.shell_k_min * s
+        r_max_eff = cfg.shell_k_max * s
+
         raw_frame = generate_dataset(
             config=cfg,
             n_trajectories=n_trajectories,
             n_points_per_trajectory=n_points_per_trajectory,
             n_beacons=n_beacons,
-            r_min=r_min,
-            r_max=r_max,
+            r_min=r_min_eff,
+            r_max=r_max_eff,
             relative_noise_sigma=relative_noise_sigma,
             n_harmonic=n_harmonic,
         )
         generation_params["n_workers_effective"] = int(raw_frame.attrs.get("n_workers_used", 1))
+        generation_params["r_min_m"] = r_min_eff
+        generation_params["r_max_m"] = r_max_eff
         save_config()
 
         source_cols = [c for c in raw_frame.columns if c.startswith("source_") and pd.api.types.is_numeric_dtype(raw_frame[c])]
