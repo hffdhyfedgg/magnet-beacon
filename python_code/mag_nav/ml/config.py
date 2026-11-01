@@ -85,6 +85,9 @@ class TrainingConfig:
     catboost_devices: str | None = None
     verbose: bool = True
 
+    val_group: Literal["trajectory", "beacon"] = "beacon"
+    val_metric: Literal["mean", "p90", "max"] = "p90"
+
     def __post_init__(self) -> None:
         if self.model_type not in ("catboost", "mlp"):
             raise ValueError(f"Неизвестная модель: {self.model_type}")
@@ -100,6 +103,10 @@ class TrainingConfig:
             raise ValueError("torch_device должен быть 'cpu' или 'cuda'")
         if self.catboost_task_type not in ("CPU", "GPU"):
             raise ValueError("catboost_task_type должен быть CPU или GPU")
+        if self.val_group not in ("trajectory", "beacon"):
+            raise ValueError("val_group ∈ {'trajectory','beacon'}")
+        if self.val_metric not in ("mean", "p90", "max"):
+            raise ValueError("val_metric ∈ {'mean','p90','max'}")
 
     def to_dict(self) -> dict:
         data = asdict(self)
