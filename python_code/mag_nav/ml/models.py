@@ -367,11 +367,15 @@ class NearFieldCorrector:
         r_dip: ArrayLike | None = None,
         *,
         src_s: ArrayLike | None = None,
+        apply_gate: bool | None = None,
     ) -> NDArray[np.float64]:
         """Предсказать поправку в метрах в системе координат маяка.
 
         Для ``target_mode="envelope"`` множитель ``env=s²/r`` применяется здесь,
         поэтому возвращаемое значение — всегда метры.
+
+        Аргумент ``apply_gate`` управляет применением «шелевого» гейта:
+        внутри сферы ``r < shell_k_min·s`` поправка обнуляется.
         """
         arr = np.asarray(X, dtype=np.float64)
         if arr.ndim == 1:
@@ -417,6 +421,31 @@ class NearFieldCorrector:
                 scale = np.minimum(1.0, limit / np.maximum(norms, 1e-12))
                 delta = delta * scale[:, None]
             prediction = delta
+
+        # --- гейт: внутри описанной сферы коррекция не гарантирована ---
+        if apply_gate is None:
+            apply_gate = bool(getattr(self.feature_config, "envelope_gate", True))
+
+        if apply_gate:
+            k_min = float(getattr(self.feature_config, "shell_k_min", 1.1))
+            s_arr = _resolve("src_s", src_s)
+            r_arr = _resolve("dip_r", r_dip)
+            if s_arr is None or r_arr is None:
+                logger.warning(
+                    "apply_gate=True, но src_s/r_dip недоступны — гейт пропущен. "
+                    "Передайте src_s/r_dip явно или убедитесь, что модель обучена "
+                    "с признаком src_s."
+                )
+            else:
+                inside = r_arr < k_min * np.maximum(s_arr, 1e-12)
+                if np.any(inside):
+                    logger.warning(
+                        "Shell gate: %d/%d точек внутри shell_k_min=%.2f·s — "
+                        "поправка обнулена.",
+                        int(inside.sum()), len(inside), k_min,
+                    )
+                    prediction = prediction.copy()
+                    prediction[inside] = 0.0
 
         return prediction
 
