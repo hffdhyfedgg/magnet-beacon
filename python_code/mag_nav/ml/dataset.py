@@ -27,7 +27,10 @@ from .source_factory import make_source
 
 logger = logging.getLogger(__name__)
 
-GEOMETRY_FEATURES = ["dip_x", "dip_y", "dip_z", "dip_r", "dip_inv_r", "dip_inv_r2"]
+GEOMETRY_FEATURES = [
+    "dip_x", "dip_y", "dip_z", "dip_r", "dip_inv_r", "dip_inv_r2",
+    "src_s",
+]
 INVARIANT_FEATURES = ["S_aa", "S_bb", "S_ab", "log_S_aa", "log_S_bb"]
 RAW_AB_FEATURES = ["a_x", "b_x", "a_y", "b_y", "a_z", "b_z"]
 TRUE_COLUMNS = ["true_x", "true_y", "true_z"]
