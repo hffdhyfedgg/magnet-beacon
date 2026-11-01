@@ -296,17 +296,78 @@ class NearFieldCorrector:
             pred_scaled = self.model(torch.from_numpy(scaled).to(self.device_)).detach().cpu().numpy()
         return np.asarray(self.scaler_y.inverse_transform(pred_scaled), dtype=np.float64)
 
-    def predict_delta(self, X: ArrayLike, r_dip: ArrayLike | None = None) -> NDArray[np.float64]:
-        """Предсказать поправку в метрах в системе координат маяка."""
+    def _feature_index(self, name: str) -> int:
+        if name in self.feature_names:
+            return self.feature_names.index(name)
+        for prefix in ("t0_",):
+            candidate = prefix + name
+            if candidate in self.feature_names:
+                return self.feature_names.index(candidate)
+        for i, f in enumerate(self.feature_names):
+            if f == name or f.endswith("_" + name):
+                return i
+        raise ValueError(
+            f"Признак {name!r} не найден в feature_names "
+            f"(первые 5: {self.feature_names[:5]}…)"
+        )
+
+    def predict_delta(
+        self,
+        X: ArrayLike,
+        r_dip: ArrayLike | None = None,
+        *,
+        src_s: ArrayLike | None = None,
+    ) -> NDArray[np.float64]:
+        """Предсказать поправку в метрах в системе координат маяка.
+
+        Для ``target_mode="envelope"`` множитель ``env=s²/r`` применяется здесь,
+        поэтому возвращаемое значение — всегда метры.
+        """
         arr = np.asarray(X, dtype=np.float64)
         if arr.ndim == 1:
             arr = arr.reshape(1, -1)
         prediction = self.predict_target(arr)
-        if self.feature_config.target_mode == "relative":
-            radius = np.asarray(r_dip if r_dip is not None else arr[:, 3], dtype=np.float64).reshape(-1)
+
+        def _resolve(name: str, provided: ArrayLike | None) -> NDArray[np.float64] | None:
+            if provided is not None:
+                return np.asarray(provided, dtype=np.float64).reshape(-1)
+            try:
+                return arr[:, self._feature_index(name)]
+            except ValueError:
+                return None
+
+        mode = self.feature_config.target_mode
+
+        if mode == "relative":
+            radius = _resolve("dip_r", r_dip)
+            if radius is None:
+                raise ValueError("r_dip обязателен для target_mode='relative'")
             if radius.size != len(arr):
-                raise ValueError("r_dip должен содержать одну дальность на каждый пример")
+                raise ValueError("r_dip должен содержать одно значение на пример")
             prediction = prediction * radius[:, None]
+
+        elif mode == "envelope":
+            s_arr = _resolve("src_s", src_s)
+            r_arr = _resolve("dip_r", r_dip)
+            if s_arr is None or r_arr is None:
+                raise ValueError(
+                    "target_mode='envelope' требует src_s и r_dip "
+                    "(либо как аргументы, либо как признаки в X)"
+                )
+            if s_arr.size != len(arr) or r_arr.size != len(arr):
+                raise ValueError("src_s/r_dip должны содержать по одному значению на пример")
+            env = (s_arr ** 2) / np.maximum(r_arr, 1e-9)
+            delta = prediction * env[:, None]
+
+            # страховочный кламп |δ| ≤ u_max · env — «пол сети» не выходит за
+            # физически разумную оболочку даже при переполнении сети.
+            if self.u_max_ is not None and self.u_max_ > 0:
+                norms = np.linalg.norm(delta, axis=1)
+                limit = self.u_max_ * env
+                scale = np.minimum(1.0, limit / np.maximum(norms, 1e-12))
+                delta = delta * scale[:, None]
+            prediction = delta
+
         return prediction
 
     def save(self, directory: str | Path) -> Path:
