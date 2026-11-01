@@ -40,6 +40,11 @@ class MLConfig:
     envelope_gate: bool = True
 
     def __post_init__(self) -> None:
+        if not (0.0 < self.shell_k_min < self.shell_k_max):
+            raise ValueError(
+                f"shell_k_min={self.shell_k_min} и shell_k_max={self.shell_k_max}: "
+                f"должно выполняться 0 < shell_k_min < shell_k_max"
+            )
         if self.window_size < 1:
             raise ValueError("window_size должен быть >= 1")
         if self.target_mode not in ("meters", "relative", "envelope"):
