@@ -26,7 +26,7 @@ class MLConfig:
     use_raw_ab: bool = False
     use_invariants: bool = True
     include_beacon_params: bool = True
-    target_mode: Literal["meters", "relative"] = "meters"
+    target_mode: Literal["meters", "relative", "envelope"] = "meters"
     padding: Literal["repeat_first", "drop"] = "repeat_first"
     split_mode: Literal["by_trajectory", "by_beacon"] = "by_trajectory"
     random_seed: int = 42
@@ -39,7 +39,7 @@ class MLConfig:
     def __post_init__(self) -> None:
         if self.window_size < 1:
             raise ValueError("window_size должен быть >= 1")
-        if self.target_mode not in ("meters", "relative"):
+        if self.target_mode not in ("meters", "relative", "envelope"):
             raise ValueError(f"Неизвестный target_mode: {self.target_mode}")
         if self.padding not in ("repeat_first", "drop"):
             raise ValueError(f"Неизвестный padding: {self.padding}")
