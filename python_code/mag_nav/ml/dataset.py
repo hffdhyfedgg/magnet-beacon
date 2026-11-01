@@ -23,15 +23,20 @@ from ..sim.trajectory import line, random_first_octant
 from ..source.base import MagneticSource
 from .config import MLConfig, available_cpu_count
 from .geometry import bounding_radius
-from .source_factory import make_source
+from .source_factory import make_source, sobol_beacon_params
 
 logger = logging.getLogger(__name__)
 
 GEOMETRY_FEATURES = [
     "dip_x", "dip_y", "dip_z", "dip_r", "dip_inv_r", "dip_inv_r2",
     "src_s",
+    "rho", "log_rho",
+    "shape_r", "shape_l",
 ]
-INVARIANT_FEATURES = ["S_aa", "S_bb", "S_ab", "log_S_aa", "log_S_bb"]
+INVARIANT_FEATURES = [
+    "S_aa", "S_bb", "S_ab", "log_S_aa", "log_S_bb",
+    "S_aa_nd", "S_bb_nd", "S_ab_nd",
+]
 RAW_AB_FEATURES = ["a_x", "b_x", "a_y", "b_y", "a_z", "b_z"]
 TRUE_COLUMNS = ["true_x", "true_y", "true_z"]
 DIP_COLUMNS = ["dip_x", "dip_y", "dip_z"]
