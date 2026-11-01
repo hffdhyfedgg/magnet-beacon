@@ -35,6 +35,9 @@ class MLConfig:
     eps: float = 1e-6
     sample_weight_alpha: float = 0.0
     n_workers: int = 0
+    shell_k_min: float = 1.1
+    shell_k_max: float = 3.0
+    envelope_gate: bool = True
 
     def __post_init__(self) -> None:
         if self.window_size < 1:
