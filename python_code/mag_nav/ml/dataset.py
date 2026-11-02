@@ -28,18 +28,36 @@ from .source_factory import make_source, sobol_beacon_params
 logger = logging.getLogger(__name__)
 
 GEOMETRY_FEATURES = [
-    "dip_x", "dip_y", "dip_z", "dip_r", "dip_inv_r", "dip_inv_r2",
+    "dip_x",
+    "dip_y",
+    "dip_z",
+    "dip_r",
+    "dip_inv_r",
+    "dip_inv_r2",
     "src_s",
-    "rho", "log_rho",
-    "shape_r", "shape_l",
+    "rho",
+    "log_rho",
+    "shape_r",
+    "shape_l",
 ]
 INVARIANT_FEATURES = [
-    "S_aa", "S_bb", "S_ab", "log_S_aa", "log_S_bb",
-    "S_aa_nd", "S_bb_nd", "S_ab_nd",
+    "S_aa",
+    "S_bb",
+    "S_ab",
+    "log_S_aa",
+    "log_S_bb",
+    "S_aa_nd",
+    "S_bb_nd",
+    "S_ab_nd",
 ]
 RAW_AB_FEATURES = ["a_x", "b_x", "a_y", "b_y", "a_z", "b_z"]
 TRUE_COLUMNS = ["true_x", "true_y", "true_z"]
-DIP_COLUMNS = ["dip_x", "dip_y", "dip_z"]
+DIP_COLUMNS = [
+    "dip_x",
+    "dip_y",
+    "dip_z",
+]  # Это дублируется выше; почти наверняка баг -- избыточно, нужно исправить.
+# А может быть не баг -- просто упрощение обращения к индексации.
 
 
 def source_descriptor(source: MagneticSource) -> tuple[list[str], NDArray[np.float64]]:
@@ -384,7 +402,7 @@ class FeatureExtractor:
                 elif self.config.target_mode == "envelope":
                     s = float(row["src_s"])
                     r = max(float(row["r_dip"]), self.config.eps)
-                    env = s ** 2 / r
+                    env = s**2 / r
                     delta = delta / env
                 y_rows.append(delta)
                 radius = max(float(row["r_dip"]), self.config.eps)
