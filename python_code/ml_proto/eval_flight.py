@@ -8,7 +8,8 @@
   (сырой диполь и диполь + отражение в 1-й октант) и с ML-корректором;
 - расчёт поточечных и агрегированных метрик ($L_2$/RMS, медиана, p95,
   $L_\\infty$/max, относительная ошибка, разбивка по диапазонам $|r|$);
-- параметрические 1D-свипы (радиус, длина соленоида, направление в 1-м октанте);
+- параметрические 1D-свипы (радиус с поддержкой фиксированного $B_0$,
+  длина соленоида, направление в 1-м октанте);
 - форматирование сводных таблиц для консоли и сериализацию в JSON.
 """
 
@@ -207,6 +208,8 @@ class SweepResult:
     baseline_kind: BaselineKind
     points: tuple[SweepPointResult, ...]
     warning: str | None = None
+    fix_b0: bool | None = None
+    ref_b0: float | None = None
 
     @property
     def param_values(self) -> NDArray[np.float64]:
@@ -222,6 +225,8 @@ class SweepResult:
                 {
                     "param_value": float(p.param_value),
                     "label": p.label,
+                    "b0_T_m3": float(p.flight.source.dipole_constant),
+                    "current_A": float(p.flight.source.current),
                     "n_valid": int(m.n_valid),
                     "n_total": int(m.n_total),
                     "dipole_rms_m": d.rms_m,
@@ -238,7 +243,7 @@ class SweepResult:
                     "gain_max": _safe_ratio(b.max_m, m.max_m),
                 }
             )
-        return {
+        out: dict[str, Any] = {
             "sweep_name": self.sweep_name,
             "param_label": self.param_label,
             "param_unit": self.param_unit,
@@ -247,6 +252,11 @@ class SweepResult:
             "warning": self.warning,
             "points": rows,
         }
+        if self.fix_b0 is not None:
+            out["fix_b0"] = bool(self.fix_b0)
+        if self.ref_b0 is not None:
+            out["ref_b0_T_m3"] = float(self.ref_b0)
+        return out
 
 
 # --------------------------------------------------------------------------- #
@@ -374,10 +384,25 @@ def make_solenoid(
     current: float = float(DEFAULT_SOLENOID_PARAMS["current"]),
     origin: ArrayLike = (0.0, 0.0, 0.0),
     n_quad: int = int(DEFAULT_SOLENOID_PARAMS["n_quad"]),
+    fixed_b0: float | None = None,
 ) -> Solenoid:
-    """Создать неточечный маяк ``Solenoid`` с дефолтами из ``ml_proto/make_dataset.py``."""
+    """Создать неточечный маяк ``Solenoid`` с дефолтами из ``ml_proto/make_dataset.py``.
+
+    Если передан ``fixed_b0``, маяк создаётся через :meth:`Solenoid.from_b0`
+    (ток подбирается автоматически для сохранения заданного ``B0``).
+    """
+    orig = np.asarray(origin, dtype=np.float64).reshape(3)
+    if fixed_b0 is not None:
+        return Solenoid.from_b0(
+            b0=float(fixed_b0),
+            radius=float(radius),
+            length=float(length),
+            n_turns=int(n_turns),
+            origin=orig,
+            n_quad=int(n_quad),
+        )
     return Solenoid(
-        origin=np.asarray(origin, dtype=np.float64).reshape(3),
+        origin=orig,
         n_turns=int(n_turns),
         current=float(current),
         radius=float(radius),
@@ -571,8 +596,6 @@ def compute_range_bins(
         edges = np.asarray(r_bins, dtype=np.float64)
     else:
         default_edges = np.asarray(DEFAULT_R_BINS, dtype=np.float64)
-        # Если траектория попадает минимум в 2 стандартных бина и не выходит сильно за пределы,
-        # используем стандартные границы из train_catboost.py; иначе строим равномерные по траектории.
         in_default = (rv >= default_edges[0]) & (rv <= default_edges[-1])
         counts = np.histogram(rv[in_default], bins=default_edges)[0]
         if in_default.mean() >= 0.8 and int(np.count_nonzero(counts)) >= 2:
@@ -720,23 +743,48 @@ def run_radius_sweep(
     radii: Sequence[float],
     trajectory: ArrayLike,
     *,
+    base_radius: float = float(DEFAULT_SOLENOID_PARAMS["radius"]),
     length: float = float(DEFAULT_SOLENOID_PARAMS["length"]),
     n_turns: int = int(DEFAULT_SOLENOID_PARAMS["n_turns"]),
     current: float = float(DEFAULT_SOLENOID_PARAMS["current"]),
+    fix_b0: bool = True,
     sigma: float = 1e-9,
     seed: int = 42,
     baseline_kind: BaselineKind = "octant",
 ) -> SweepResult:
-    """1D-свип по радиусу соленоида при фиксированных остальных параметрах."""
+    """1D-свип по радиусу соленоида при фиксированных остальных параметрах.
+
+    При ``fix_b0=True`` опорная константа ``B0`` вычисляется по базовым
+    параметрам ``(base_radius, length, n_turns, current)`` и удерживается
+    постоянной через :meth:`Solenoid.from_b0`, чтобы изолировать геометрию
+    ближнего поля от изменения SNR.
+    """
     warning: str | None = None
     if not loaded_model.is_multi_beacon:
         warning = (
             "Внимание: передана single-beacon модель (18 признаков). "
             "Свип по радиусу маяка выполняется как тест чувствительности/обобщения."
         )
+    ref_b0: float | None = None
+    if fix_b0:
+        ref_b0 = float(
+            make_solenoid(
+                radius=base_radius,
+                length=length,
+                n_turns=n_turns,
+                current=current,
+            ).dipole_constant
+        )
+
     points: list[SweepPointResult] = []
     for idx, r_val in enumerate(radii):
-        src = make_solenoid(radius=float(r_val), length=length, n_turns=n_turns, current=current)
+        src = make_solenoid(
+            radius=float(r_val),
+            length=length,
+            n_turns=n_turns,
+            current=current,
+            fixed_b0=ref_b0,
+        )
         fl = evaluate_flight(
             loaded_model,
             src,
@@ -756,6 +804,8 @@ def run_radius_sweep(
         baseline_kind=baseline_kind,
         points=tuple(points),
         warning=warning,
+        fix_b0=bool(fix_b0),
+        ref_b0=ref_b0,
     )
 
 
@@ -858,8 +908,10 @@ def _fmt_sci(val: float) -> str:
 
 
 def _fmt_gain(val: float) -> str:
-    if not math.isfinite(val):
+    if math.isnan(val):
         return "   n/a"
+    if math.isinf(val):
+        return "   inf"
     return f"{val:6.2f}x"
 
 
@@ -998,22 +1050,39 @@ def format_flight_summary(result: FlightEvalResult) -> str:
 def format_sweep_table(sweep: SweepResult) -> str:
     """Сформировать компактную консольную таблицу по всем точкам свипа."""
     base_name = "+октант" if sweep.baseline_kind == "octant" else "диполь"
+    show_b0 = sweep.sweep_name == "radius"
+    header_suffix = ""
+    if show_b0 and sweep.fix_b0 is not None:
+        if sweep.fix_b0 and sweep.ref_b0 is not None:
+            header_suffix = f" | B0=фикс. ({sweep.ref_b0:.3e} Тл·м³)"
+        else:
+            header_suffix = " | B0=перем. (фикс. N, I)"
+
+    line_len = 100 if show_b0 else 88
     lines = [
-        "═" * 88,
-        f"  СВИП: {sweep.param_label} ({sweep.sweep_name}) | модель: {sweep.model_mode}-beacon | база: {base_name}",
-        "═" * 88,
+        "═" * line_len,
+        f"  СВИП: {sweep.param_label} ({sweep.sweep_name}) | модель: {sweep.model_mode}-beacon | "
+        f"база: {base_name}{header_suffix}",
+        "═" * line_len,
     ]
     if sweep.warning:
         lines.append(f"  {sweep.warning}")
         lines.append("")
 
+    headers = [sweep.param_label]
+    if show_b0:
+        headers.append("B0, Тл·м³")
+    headers.extend(["valid", "L2 без ML", "L2 с ML", "Выигр. L2", "L∞ без ML", "L∞ с ML", "Выигр. L∞"])
+
     rows = []
     for p in sweep.points:
         b = p.flight.baseline_stats
         m = p.flight.ml_stats
-        rows.append(
+        row = [f"{p.param_value:.4g} {sweep.param_unit}".strip()]
+        if show_b0:
+            row.append(_fmt_sci(float(p.flight.source.dipole_constant)))
+        row.extend(
             [
-                f"{p.param_value:.4g} {sweep.param_unit}".strip(),
                 f"{m.n_valid}/{m.n_total}",
                 _fmt_sci(b.rms_m),
                 _fmt_sci(m.rms_m),
@@ -1023,21 +1092,8 @@ def format_sweep_table(sweep: SweepResult) -> str:
                 _fmt_gain(_safe_ratio(b.max_m, m.max_m)),
             ]
         )
+        rows.append(row)
 
-    lines.append(
-        _ascii_table(
-            [
-                sweep.param_label,
-                "valid",
-                "L2 без ML",
-                "L2 с ML",
-                "Выигр. L2",
-                "L∞ без ML",
-                "L∞ с ML",
-                "Выигр. L∞",
-            ],
-            rows,
-        )
-    )
-    lines.append("═" * 88)
+    lines.append(_ascii_table(headers, rows))
+    lines.append("═" * line_len)
     return "\n".join(lines)

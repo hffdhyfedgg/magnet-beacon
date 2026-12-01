@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import warnings
 from pathlib import Path
+from unittest.mock import patch
 
 import matplotlib
 
@@ -39,7 +41,10 @@ from ml_proto.features import (
 )
 from ml_proto.make_dataset import FEATURE_NAMES as DATASET_FEATURE_NAMES
 from ml_proto.make_dataset import features_from_ab as dataset_features_from_ab
+from ml_proto.make_dataset_multi import generate_for_beacon
 from ml_proto.plot_flight import create_flight_figures, plot_sweep_metrics, save_figures
+from scripts import eval_flight_proto as cli_flight
+from scripts import sweep_proto as cli_sweep
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -76,6 +81,22 @@ def test_features_reused_without_duplication() -> None:
     assert np.array_equal(v_multi, v1)
 
 
+def test_make_dataset_multi_reuses_features() -> None:
+    X, y, beacon_params = generate_for_beacon(
+        n_turns=200,
+        current=0.5,
+        radius=0.04,
+        length=0.08,
+        n_points=16,
+        sigma=0.0,
+        seed=5,
+    )
+    assert X.ndim == 2 and X.shape[1] == N_MULTI_FEATURES
+    assert y.shape == (X.shape[0], 3)
+    assert beacon_params.shape == (5,)
+    assert np.all(np.isfinite(X)) and np.all(np.isfinite(y))
+
+
 def test_octant_and_ml_correction_helpers() -> None:
     p_dip = np.array([[0.3, -0.4, 0.0], [0.0, 0.0, 1.0]])
     p_oct = apply_octant_reflection(p_dip)
@@ -83,7 +104,6 @@ def test_octant_and_ml_correction_helpers() -> None:
 
     delta = np.array([[0.1, 0.0, -0.1], [0.0, 0.2, 0.0]])
     p_ml = apply_ml_correction(p_dip, delta)
-    # r_dip = [0.5, 1.0]
     expected = p_dip + np.array([[0.05, 0.0, -0.05], [0.0, 0.2, 0.0]])
     assert np.allclose(p_ml, expected)
 
@@ -172,6 +192,155 @@ def test_evaluate_flight_and_plots_headless(
     for path in saved.values():
         assert path.is_file()
         assert path.stat().st_size > 1000
+
+
+def test_radius_sweep_fix_b0_vs_variable_b0(tmp_path: Path) -> None:
+    loaded = wrap_predictor(_DummyZeroPredictor(n_features=N_SINGLE_FEATURES))
+    traj = build_trajectory("line", n_points=20)
+    radii = [0.02, 0.04, 0.08]
+
+    sw_fixed = run_radius_sweep(
+        loaded,
+        radii,
+        traj,
+        base_radius=0.04,
+        length=0.08,
+        n_turns=200,
+        current=0.5,
+        fix_b0=True,
+        sigma=0.0,
+        seed=1,
+    )
+    b0_fixed = [p.flight.source.dipole_constant for p in sw_fixed.points]
+    assert sw_fixed.fix_b0 is True
+    assert sw_fixed.ref_b0 is not None
+    assert np.allclose(b0_fixed, sw_fixed.ref_b0, rtol=1e-12)
+    assert "B0=фикс." in format_sweep_table(sw_fixed)
+    assert "B0, Тл·м³" in format_sweep_table(sw_fixed)
+    fig_fixed = plot_sweep_metrics(sw_fixed)
+    assert "фикс." in fig_fixed._suptitle.get_text()
+
+    sw_var = run_radius_sweep(
+        loaded,
+        radii,
+        traj,
+        base_radius=0.04,
+        length=0.08,
+        n_turns=200,
+        current=0.5,
+        fix_b0=False,
+        sigma=0.0,
+        seed=1,
+    )
+    b0_var = np.array([p.flight.source.dipole_constant for p in sw_var.points])
+    expected_ratios = (np.array(radii) / radii[0]) ** 2
+    assert sw_var.fix_b0 is False
+    assert sw_var.ref_b0 is None
+    assert np.allclose(b0_var / b0_var[0], expected_ratios, rtol=1e-12)
+    assert "B0=перем." in format_sweep_table(sw_var)
+    fig_var = plot_sweep_metrics(sw_var)
+    assert "перем." in fig_var._suptitle.get_text()
+
+    save_figures({"fixed": fig_fixed, "var": fig_var}, tmp_path / "b0_plots", close=True)
+
+
+def test_sweep_cli_fix_b0_and_no_fix_b0_flags(tmp_path: Path) -> None:
+    parser = cli_sweep.build_parser()
+    assert parser.parse_args(["--model", "m.cbm"]).fix_b0 is True
+    assert parser.parse_args(["--model", "m.cbm", "--fix-b0"]).fix_b0 is True
+    assert parser.parse_args(["--model", "m.cbm", "--no-fix-b0"]).fix_b0 is False
+
+    loaded = wrap_predictor(_DummyZeroPredictor(n_features=N_SINGLE_FEATURES))
+    for flag, expected_fix in (("--fix-b0", True), ("--no-fix-b0", False)):
+        json_path = tmp_path / f"sweep_{expected_fix}.json"
+        with patch.object(cli_sweep, "load_proto_model", return_value=loaded):
+            rc = cli_sweep.main(
+                [
+                    "--model",
+                    "dummy.cbm",
+                    "--sweep",
+                    "radius",
+                    "--n-steps",
+                    "3",
+                    "--n-points",
+                    "15",
+                    "--sigma",
+                    "0.0",
+                    flag,
+                    "--no-plots",
+                    "--json-out",
+                    str(json_path),
+                ]
+            )
+        assert rc == 0
+        payload = json.loads(json_path.read_text(encoding="utf-8"))
+        assert payload["fix_b0"] is expected_fix
+        pts = payload["sweeps"]["radius"]["points"]
+        b0s = np.array([pt["b0_T_m3"] for pt in pts])
+        if expected_fix:
+            assert np.allclose(b0s, b0s[0], rtol=1e-12)
+        else:
+            assert b0s[-1] > b0s[0] * 10.0
+
+
+def test_sigma_zero_flight_and_sweep_no_runtime_warnings(tmp_path: Path) -> None:
+    loaded = wrap_predictor(_DummyZeroPredictor(n_features=N_SINGLE_FEATURES))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+
+        out_flight = tmp_path / "flight_s0"
+        json_flight = tmp_path / "flight_s0.json"
+        with patch.object(cli_flight, "load_proto_model", return_value=loaded):
+            rc1 = cli_flight.main(
+                [
+                    "--model",
+                    "dummy.cbm",
+                    "--trajectory",
+                    "line",
+                    "--n-points",
+                    "25",
+                    "--sigma",
+                    "0.0",
+                    "--out-dir",
+                    str(out_flight),
+                    "--json-out",
+                    str(json_flight),
+                ]
+            )
+        assert rc1 == 0
+        assert len(list(out_flight.glob("*.png"))) == 4
+        d1 = json.loads(json_flight.read_text(encoding="utf-8"))
+        assert d1["sigma_T"] == 0.0
+        assert np.isfinite(d1["metrics"]["improvement_rms_vs_baseline"])
+
+        out_sweep = tmp_path / "sweep_s0"
+        json_sweep = tmp_path / "sweep_s0.json"
+        with patch.object(cli_sweep, "load_proto_model", return_value=loaded):
+            rc2 = cli_sweep.main(
+                [
+                    "--model",
+                    "dummy.cbm",
+                    "--sweep",
+                    "all",
+                    "--n-steps",
+                    "3",
+                    "--n-points",
+                    "20",
+                    "--sigma",
+                    "0.0",
+                    "--fix-b0",
+                    "--out-dir",
+                    str(out_sweep),
+                    "--json-out",
+                    str(json_sweep),
+                ]
+            )
+        assert rc2 == 0
+        assert len(list(out_sweep.glob("*.png"))) == 3
+        d2 = json.loads(json_sweep.read_text(encoding="utf-8"))
+        assert d2["sigma_T"] == 0.0
+        assert d2["fix_b0"] is True
+    plt.close("all")
 
 
 def test_sweeps_and_plots_headless(tmp_path: Path) -> None:
@@ -284,7 +453,7 @@ def test_catboost_single_and_multi_cli_end_to_end(tmp_path: Path) -> None:
     ):
         assert (flight_out / name).is_file()
 
-    # CLI 2: sweep_proto.py (multi-beacon)
+    # CLI 2: sweep_proto.py (multi-beacon, --fix-b0)
     sweep_out = tmp_path / "sweep_out"
     sweep_json = tmp_path / "sweep.json"
     p2 = subprocess.run(
@@ -301,6 +470,7 @@ def test_catboost_single_and_multi_cli_end_to_end(tmp_path: Path) -> None:
             "20",
             "--sigma",
             "0.0",
+            "--fix-b0",
             "--out-dir",
             str(sweep_out),
             "--json-out",
@@ -314,6 +484,7 @@ def test_catboost_single_and_multi_cli_end_to_end(tmp_path: Path) -> None:
     assert "СВИП:" in p2.stdout
     assert sweep_json.is_file()
     data2 = json.loads(sweep_json.read_text(encoding="utf-8"))
+    assert data2["fix_b0"] is True
     assert set(data2["sweeps"].keys()) == {"radius", "length", "direction"}
     for name in ("sweep_radius.png", "sweep_length.png", "sweep_direction.png"):
         assert (sweep_out / name).is_file()

@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal, Sequence
+from typing import Final, Literal, Sequence
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -19,6 +19,10 @@ from numpy.typing import NDArray
 from .eval_flight import FlightEvalResult, SweepResult
 
 AxisLimits3D = tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
+
+# Нижний порог для отображения нулевых/околонулевых ошибок на логарифмической оси
+# (применяется исключительно при рендеринге, не изменяя численные метрики).
+_LOG_FLOOR: Final[float] = 1e-12
 
 
 def compute_equal_3d_limits(*arrays: NDArray[np.float64]) -> AxisLimits3D:
@@ -119,9 +123,16 @@ def plot_trajectory_3d(
     return fig
 
 
-def _positive_masked(y: NDArray[np.float64], mask: NDArray[np.bool_]) -> NDArray[np.float64]:
-    out = np.where(mask & np.isfinite(y) & (y > 0.0), y, np.nan)
-    return out
+def _clip_for_log(
+    y: NDArray[np.float64],
+    mask: NDArray[np.bool_] | None = None,
+    *,
+    floor: float = _LOG_FLOOR,
+) -> NDArray[np.float64]:
+    """Подготовить массив для логарифмической оси без искажения исходных данных."""
+    arr = np.asarray(y, dtype=np.float64)
+    ok = np.isfinite(arr) if mask is None else (mask & np.isfinite(arr))
+    return np.where(ok, np.maximum(arr, floor), np.nan)
 
 
 def plot_abs_error_vs_range(result: FlightEvalResult) -> Figure:
@@ -130,8 +141,8 @@ def plot_abs_error_vs_range(result: FlightEvalResult) -> Figure:
     r = result.r_true[order]
     valid = result.valid[order]
 
-    e_base = _positive_masked(result.err_baseline[order], valid)
-    e_ml = _positive_masked(result.err_ml[order], valid)
+    e_base = _clip_for_log(result.err_baseline[order], valid)
+    e_ml = _clip_for_log(result.err_ml[order], valid)
 
     fig, ax = plt.subplots(figsize=(8.5, 5.0))
     base_label = (
@@ -140,7 +151,7 @@ def plot_abs_error_vs_range(result: FlightEvalResult) -> Figure:
     ax.plot(r, e_base, color="#d62728", linewidth=1.8, alpha=0.85, label=base_label)
     ax.plot(r, e_ml, color="#2ca02c", linewidth=1.8, alpha=0.95, label="С ML (CatBoost)")
     if result.baseline_kind == "octant":
-        e_dip = _positive_masked(result.err_dipole[order], valid)
+        e_dip = _clip_for_log(result.err_dipole[order], valid)
         if np.any(np.isfinite(e_dip)) and not np.allclose(
             np.nan_to_num(e_dip), np.nan_to_num(e_base), rtol=1e-6, atol=1e-12
         ):
@@ -158,9 +169,10 @@ def plot_abs_error_vs_range(result: FlightEvalResult) -> Figure:
         ax.set_yscale("log")
     ax.set_xlabel("Расстояние до маяка |r|, м")
     ax.set_ylabel("Абсолютная ошибка ||Δp||₂, м")
+    gain_str = f"{result.improvement_rms:.2f}x" if np.isfinite(result.improvement_rms) else "inf"
     ax.set_title(
         f"3. Абсолютная ошибка vs дальность (σ = {result.sigma:.1e} Тл, "
-        f"выигрыш RMS: {result.improvement_rms:.2f}x)"
+        f"выигрыш RMS: {gain_str})"
     )
     ax.grid(True, which="both", alpha=0.3)
     ax.legend(loc="best")
@@ -174,8 +186,8 @@ def plot_rel_error_vs_range(result: FlightEvalResult) -> Figure:
     r = result.r_true[order]
     valid = result.valid[order]
 
-    e_base = _positive_masked(result.rel_err_baseline[order], valid)
-    e_ml = _positive_masked(result.rel_err_ml[order], valid)
+    e_base = _clip_for_log(result.rel_err_baseline[order], valid)
+    e_ml = _clip_for_log(result.rel_err_ml[order], valid)
 
     fig, ax = plt.subplots(figsize=(8.5, 5.0))
     base_label = (
@@ -184,7 +196,7 @@ def plot_rel_error_vs_range(result: FlightEvalResult) -> Figure:
     ax.plot(r, e_base, color="#d62728", linewidth=1.8, alpha=0.85, label=base_label)
     ax.plot(r, e_ml, color="#2ca02c", linewidth=1.8, alpha=0.95, label="С ML (CatBoost)")
     if result.baseline_kind == "octant":
-        e_dip = _positive_masked(result.rel_err_dipole[order], valid)
+        e_dip = _clip_for_log(result.rel_err_dipole[order], valid)
         if np.any(np.isfinite(e_dip)) and not np.allclose(
             np.nan_to_num(e_dip), np.nan_to_num(e_base), rtol=1e-6, atol=1e-12
         ):
@@ -236,7 +248,9 @@ def _should_use_logy(values: Sequence[NDArray[np.float64]]) -> bool:
     if not finite_pos:
         return False
     all_v = np.concatenate(finite_pos)
-    return bool(all_v.max() / max(float(all_v.min()), 1e-300) >= 3.0)
+    hi = float(all_v.max())
+    lo = max(float(all_v.min()), _LOG_FLOOR)
+    return bool(hi / lo >= 3.0)
 
 
 def plot_sweep_metrics(sweep: SweepResult) -> Figure:
@@ -251,15 +265,18 @@ def plot_sweep_metrics(sweep: SweepResult) -> Figure:
     p50_ml = np.array([p.flight.ml_stats.median_m for p in sweep.points], dtype=np.float64)
     p95_ml = np.array([p.flight.ml_stats.p95_m for p in sweep.points], dtype=np.float64)
 
-    fig, axes = plt.subplots(1, 3, figsize=(16.0, 4.8))
+    fig, axes = plt.subplots(1, 3, figsize=(16.0, 4.9))
     xlabel = f"{sweep.param_label}, {sweep.param_unit}" if sweep.param_unit else sweep.param_label
     base_lbl = "Без ML (+октант)" if sweep.baseline_kind == "octant" else "Без ML (диполь)"
 
     # Панель 1: L2 (RMS)
     ax0 = axes[0]
-    ax0.plot(x, l2_base, "o-", color="#d62728", linewidth=1.8, label=base_lbl)
-    ax0.plot(x, l2_ml, "s-", color="#2ca02c", linewidth=1.8, label="С ML (CatBoost)")
-    if _should_use_logy([l2_base, l2_ml]):
+    use_logy_0 = _should_use_logy([l2_base, l2_ml])
+    y0_b = _clip_for_log(l2_base) if use_logy_0 else l2_base
+    y0_m = _clip_for_log(l2_ml) if use_logy_0 else l2_ml
+    ax0.plot(x, y0_b, "o-", color="#d62728", linewidth=1.8, label=base_lbl)
+    ax0.plot(x, y0_m, "s-", color="#2ca02c", linewidth=1.8, label="С ML (CatBoost)")
+    if use_logy_0:
         ax0.set_yscale("log")
     ax0.set_xlabel(xlabel)
     ax0.set_ylabel("RMS (L₂) ошибки ||Δp||₂, м")
@@ -269,9 +286,12 @@ def plot_sweep_metrics(sweep: SweepResult) -> Figure:
 
     # Панель 2: L_inf (Max)
     ax1 = axes[1]
-    ax1.plot(x, linf_base, "o-", color="#d62728", linewidth=1.8, label=base_lbl)
-    ax1.plot(x, linf_ml, "s-", color="#2ca02c", linewidth=1.8, label="С ML (CatBoost)")
-    if _should_use_logy([linf_base, linf_ml]):
+    use_logy_1 = _should_use_logy([linf_base, linf_ml])
+    y1_b = _clip_for_log(linf_base) if use_logy_1 else linf_base
+    y1_m = _clip_for_log(linf_ml) if use_logy_1 else linf_ml
+    ax1.plot(x, y1_b, "o-", color="#d62728", linewidth=1.8, label=base_lbl)
+    ax1.plot(x, y1_m, "s-", color="#2ca02c", linewidth=1.8, label="С ML (CatBoost)")
+    if use_logy_1:
         ax1.set_yscale("log")
     ax1.set_xlabel(xlabel)
     ax1.set_ylabel("Max (L∞) ошибки ||Δp||₂, м")
@@ -281,11 +301,16 @@ def plot_sweep_metrics(sweep: SweepResult) -> Figure:
 
     # Панель 3: квантили p50–p95
     ax2 = axes[2]
-    ax2.plot(x, p50_base, "o--", color="#d62728", linewidth=1.5, label=f"{base_lbl} p50")
-    ax2.fill_between(x, p50_base, p95_base, color="#d62728", alpha=0.18, label=f"{base_lbl} p50–p95")
-    ax2.plot(x, p50_ml, "s-", color="#2ca02c", linewidth=1.5, label="CatBoost p50")
-    ax2.fill_between(x, p50_ml, p95_ml, color="#2ca02c", alpha=0.22, label="CatBoost p50–p95")
-    if _should_use_logy([p50_base, p95_base, p50_ml, p95_ml]):
+    use_logy_2 = _should_use_logy([p50_base, p95_base, p50_ml, p95_ml])
+    q50_b = _clip_for_log(p50_base) if use_logy_2 else p50_base
+    q95_b = _clip_for_log(p95_base) if use_logy_2 else p95_base
+    q50_m = _clip_for_log(p50_ml) if use_logy_2 else p50_ml
+    q95_m = _clip_for_log(p95_ml) if use_logy_2 else p95_ml
+    ax2.plot(x, q50_b, "o--", color="#d62728", linewidth=1.5, label=f"{base_lbl} p50")
+    ax2.fill_between(x, q50_b, q95_b, color="#d62728", alpha=0.18, label=f"{base_lbl} p50–p95")
+    ax2.plot(x, q50_m, "s-", color="#2ca02c", linewidth=1.5, label="CatBoost p50")
+    ax2.fill_between(x, q50_m, q95_m, color="#2ca02c", alpha=0.22, label="CatBoost p50–p95")
+    if use_logy_2:
         ax2.set_yscale("log")
     ax2.set_xlabel(xlabel)
     ax2.set_ylabel("Квантили ошибки ||Δp||₂, м")
@@ -294,11 +319,16 @@ def plot_sweep_metrics(sweep: SweepResult) -> Figure:
     ax2.legend(loc="best", fontsize=8.5)
 
     suptitle = f"Параметрический свип: {sweep.param_label} ({sweep.model_mode}-beacon)"
-    if sweep.sweep_name == "direction":
+    if sweep.sweep_name == "radius" and sweep.fix_b0 is not None:
+        if sweep.fix_b0 and sweep.ref_b0 is not None:
+            suptitle += f"  |  B₀ = {sweep.ref_b0:.3e} Тл·м³ (фикс.)"
+        else:
+            suptitle += "  |  фикс. N, I (перем. B₀)"
+    elif sweep.sweep_name == "direction":
         for ax in axes:
             ax.invert_xaxis()
         suptitle += "  [от диагонали к стенке →]"
-    fig.suptitle(suptitle, fontsize=12.5)
+    fig.suptitle(suptitle, fontsize=12.0)
     fig.tight_layout()
     return fig
 

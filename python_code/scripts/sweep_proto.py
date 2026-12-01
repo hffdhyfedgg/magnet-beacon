@@ -60,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--radius",
         type=float,
         default=float(DEFAULT_SOLENOID_PARAMS["radius"]),
-        help="Базовый радиус соленоида, м.",
+        help="Базовый радиус соленоида, м (также задаёт опорное B0 при --fix-b0).",
     )
     beacon.add_argument(
         "--length",
@@ -79,6 +79,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=float(DEFAULT_SOLENOID_PARAMS["current"]),
         help="Ток в катушке, А.",
+    )
+    beacon.add_argument(
+        "--fix-b0",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Фиксировать дипольную константу B0 в свипе по радиусу через Solenoid.from_b0 "
+            "(изолирует геометрию ближнего поля от роста SNR). Для переменного B0 укажите --no-fix-b0."
+        ),
     )
 
     ranges = ap.add_argument_group("Диапазоны варьирования параметров")
@@ -208,9 +217,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 loaded_model,
                 vals,
                 fixed_traj,
+                base_radius=args.radius,
                 length=args.length,
                 n_turns=args.turns,
                 current=args.current,
+                fix_b0=args.fix_b0,
                 sigma=args.sigma,
                 seed=args.seed,
                 baseline_kind=args.baseline,
@@ -255,6 +266,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "model_path": str(loaded_model.path) if loaded_model.path else None,
             "model_mode": loaded_model.mode,
             "sigma_T": float(args.sigma),
+            "fix_b0": bool(args.fix_b0),
+            "ref_b0_T_m3": float(base_source.dipole_constant),
             "sweeps": {sw.sweep_name: sw.to_summary_dict() for sw in sweeps},
         }
         args.json_out.write_text(
