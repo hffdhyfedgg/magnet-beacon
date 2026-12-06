@@ -32,7 +32,7 @@ from mag_nav import (  # noqa: E402
     RotatingDipole,
     Scenario,
     SensorConfig,
-    Solenoid,
+    CrossedSolenoids,
     SumNoise,
     boundary_radius_map,
     calibration_sweep,
@@ -50,7 +50,7 @@ def make_beacons():
     """Диполь и соленоид с одинаковой дипольной константой."""
     n_turns, radius, length = 150, 0.05, 0.18
     current = 3.0
-    sol = Solenoid(
+    sol = CrossedSolenoids(
         origin=np.zeros(3),
         n_turns=n_turns,
         current=current,

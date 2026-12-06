@@ -18,7 +18,7 @@ import numpy as np
 from mag_nav import (
     GaussianNoise,
     SensorConfig,
-    Solenoid,
+    CrossedSolenoids,
     line,
 )
 from mag_nav.sim.monte_carlo_sim import MonteCarloSimulator
@@ -33,7 +33,7 @@ def main() -> None:
     # ------------------------------------------------------------------ #
     # 1. Источник: соленоид конечных размеров
     # ------------------------------------------------------------------ #
-    source = Solenoid(
+    source = CrossedSolenoids(
         origin=np.array([0.0, 0.0, 0.0]),
         n_turns=200,
         current=0.5,

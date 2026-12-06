@@ -34,11 +34,6 @@ GEOMETRY_FEATURES = [
     "dip_r",
     "dip_inv_r",
     "dip_inv_r2",
-    "src_s",
-    "rho",
-    "log_rho",
-    "shape_r",
-    "shape_l",
 ]
 INVARIANT_FEATURES = [
     "S_aa",
@@ -46,9 +41,6 @@ INVARIANT_FEATURES = [
     "S_ab",
     "log_S_aa",
     "log_S_bb",
-    "S_aa_nd",
-    "S_bb_nd",
-    "S_ab_nd",
 ]
 RAW_AB_FEATURES = ["a_x", "b_x", "a_y", "b_y", "a_z", "b_z"]
 TRUE_COLUMNS = ["true_x", "true_y", "true_z"]
@@ -193,8 +185,10 @@ def generate_dataset(
     n_trajectories: int = 30,
     n_points_per_trajectory: int = 64,
     n_beacons: int = 8,
-    r_min: float = 0.12,
-    r_max: float = 0.9,
+    r_min: float | None = None,
+    r_max: float | None = None,
+    rho_min: float | None = None,
+    rho_max: float | None = None,
     relative_noise_sigma: float = 0.003,
     n_harmonic: int = 32,
 ) -> pd.DataFrame:
@@ -211,8 +205,15 @@ def generate_dataset(
         raise ValueError("n_points_per_trajectory должен быть >= 2")
     if cfg.split_mode == "by_beacon" and n_beacons < 3:
         raise ValueError("split_mode='by_beacon' требует как минимум 3 маяка")
-    if r_min <= 0 or r_max <= r_min:
-        raise ValueError("Требуется 0 < r_min < r_max")
+    use_explicit_r = (r_min is not None) or (r_max is not None)
+    if use_explicit_r:
+        if r_min is None or r_max is None or r_min <= 0 or r_max <= r_min:
+            raise ValueError("Требуется 0 < r_min < r_max")
+    else:
+        rho_lo = float(cfg.shell_k_min if rho_min is None else rho_min)
+        rho_hi = float(cfg.shell_k_max if rho_max is None else rho_max)
+        if not (0.0 < rho_lo < rho_hi):
+            raise ValueError("Требуется 0 < rho_min < rho_max")
     if relative_noise_sigma < 0:
         raise ValueError("relative_noise_sigma не может быть отрицательным")
 
@@ -221,9 +222,14 @@ def generate_dataset(
     child_seeds = np.random.SeedSequence(cfg.random_seed).spawn(beacon_count * n_trajectories)
     child_index = 0
     descriptor_schema: list[str] | None = None
+    sobol_rows = sobol_beacon_params(beacon_count, cfg.random_seed)
 
     for beacon_idx in range(beacon_count):
-        source = make_source(beacon_idx, cfg.random_seed, sobol_beacon_params)
+        source = make_source(
+            beacon_idx,
+            cfg.random_seed,
+            sobol_row=sobol_rows[beacon_idx],
+        )
         descriptor_names, descriptor_values = source_descriptor(source)
         if descriptor_schema is None:
             descriptor_schema = descriptor_names
@@ -232,6 +238,13 @@ def generate_dataset(
                 "SOURCE_FACTORY создал несовместимые схемы параметров маяка. "
                 "Все источники одного запуска должны иметь одинаковые числовые поля."
             )
+        if use_explicit_r:
+            beacon_r_min = float(r_min)
+            beacon_r_max = float(r_max)
+        else:
+            s_b = float(bounding_radius(source))
+            beacon_r_min = rho_lo * s_b
+            beacon_r_max = rho_hi * s_b
         for trajectory_idx in range(n_trajectories):
             seed = int(child_seeds[child_index].generate_state(1, dtype=np.uint32)[0])
             child_index += 1
@@ -244,8 +257,8 @@ def generate_dataset(
                     trajectory_idx,
                     seed,
                     n_points_per_trajectory,
-                    r_min,
-                    r_max,
+                    beacon_r_min,
+                    beacon_r_max,
                     relative_noise_sigma,
                     n_harmonic,
                     cfg.eps,
@@ -324,16 +337,11 @@ class FeatureExtractor:
         if absent:
             raise ValueError(f"В датасете отсутствуют признаки: {absent}")
         if self.config.include_beacon_params:
-            beacon_cols = sorted(
-                [
-                    c
-                    for c in raw_frame.columns
-                    if c.startswith("source_") and pd.api.types.is_numeric_dtype(raw_frame[c])
-                ],
-                key=lambda s: (s.split("_")[-1].isdigit(), s),
+            raise ValueError(
+                "include_beacon_params=True запрещён: параметры геометрии маяка "
+                "(source_*, src_s) не допускаются в признаки инференса."
             )
-        else:
-            beacon_cols = []
+        beacon_cols: list[str] = []
 
         x_rows: list[NDArray[np.float64]] = []
         y_rows: list[NDArray[np.float64]] = []

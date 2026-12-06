@@ -6,15 +6,15 @@ import numpy as np
 
 
 def bounding_radius(source: object) -> float:
-    """Радиус описанной сферы источника.
+    """Радиус описанной сферы источника ``s = hypot(L / 2, R)``.
 
-    Для соленоида (атрибуты ``length`` и ``radius``) — половина диагонали
-    осевого сечения. Иначе — атрибут ``bounding_radius``, если он задан,
-    иначе 0.0.
+    Для соленоида (атрибуты ``length`` и ``radius``) возвращает половину
+    диагонали осевого сечения. Если атрибуты ``length`` и ``radius``
+    отсутствуют, выбрасывает :class:`ValueError`.
     """
     if hasattr(source, "length") and hasattr(source, "radius"):
         return float(np.hypot(0.5 * float(source.length), float(source.radius)))
     raise ValueError(
         f"bounding_radius: источник {type(source).__name__!r} не имеет "
-        f"ни пары (length, radius), ни атрибута 'bounding_radius'"
+        f"обязательных атрибутов 'length' и 'radius'"
     )

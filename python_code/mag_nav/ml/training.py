@@ -12,7 +12,6 @@ import pandas as pd
 
 from .config import MLConfig, TrainingConfig, available_cpu_count
 from .dataset import DIP_COLUMNS, TRUE_COLUMNS, FeatureExtractor, generate_dataset
-from .geometry import bounding_radius
 from .metrics import distance_bin_metrics, evaluate_predictions
 from .models import NearFieldCorrector
 from .preprocessing import annotate_filtering
@@ -40,12 +39,9 @@ def run_training(
     """Выполнить эксперимент с групповой валидацией и сохранить все артефакты."""
     cfg = ml_config or MLConfig()
     train_cfg = training_config or TrainingConfig()
-    if cfg.split_mode == "by_trajectory" and cfg.include_beacon_params:
-        logger.info("by_trajectory: отключаю include_beacon_params для фиксированного маяка")
+    if cfg.include_beacon_params:
+        logger.info("Отключаю include_beacon_params: геометрия маяка не допускается в признаки")
         cfg = replace(cfg, include_beacon_params=False)
-    elif cfg.split_mode == "by_beacon" and not cfg.include_beacon_params:
-        logger.warning("by_beacon: включаю include_beacon_params для обобщения на новые маяки")
-        cfg = replace(cfg, include_beacon_params=True)
     if cfg.random_seed != train_cfg.random_seed:
         logger.warning("MLConfig.seed=%d отличается от TrainingConfig.seed=%d", cfg.random_seed, train_cfg.random_seed)
 
@@ -86,23 +82,20 @@ def run_training(
         logger.info("MLConfig=%s", cfg)
         logger.info("TrainingConfig=%s", train_cfg)
 
-        s = bounding_radius(SOURCE_FACTORY)
-        r_min_eff = cfg.shell_k_min * s
-        r_max_eff = cfg.shell_k_max * s
-
         raw_frame = generate_dataset(
             config=cfg,
             n_trajectories=n_trajectories,
             n_points_per_trajectory=n_points_per_trajectory,
             n_beacons=n_beacons,
-            r_min=r_min_eff,
-            r_max=r_max_eff,
+            rho_min=cfg.shell_k_min,
+            rho_max=cfg.shell_k_max,
             relative_noise_sigma=relative_noise_sigma,
             n_harmonic=n_harmonic,
         )
         generation_params["n_workers_effective"] = int(raw_frame.attrs.get("n_workers_used", 1))
-        generation_params["r_min_m"] = r_min_eff
-        generation_params["r_max_m"] = r_max_eff
+        generation_params["radius_sampling"] = "per_beacon"
+        generation_params["rho_min"] = cfg.shell_k_min
+        generation_params["rho_max"] = cfg.shell_k_max
         save_config()
 
         source_cols = [c for c in raw_frame.columns if c.startswith("source_") and pd.api.types.is_numeric_dtype(raw_frame[c])]
@@ -152,7 +145,6 @@ def run_training(
         delta_hat = corrector.predict_delta(
             X[test_idx],
             r_dip=test_rows["r_dip"].to_numpy(dtype=float),
-            src_s=test_rows["src_s"].to_numpy(dtype=float),
         )
         corrected = dipole + delta_hat
         predictions = test_rows[["trajectory_id", "beacon_id", "sample_idx", "r_true", "r_dip", "src_s"]].copy()

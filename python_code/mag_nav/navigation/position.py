@@ -244,7 +244,7 @@ def _solve_from_invariants_full(
     reasons |= np.where(w2_raw >= -uvw_tol, 0, REASON_W_NEG)
 
     u = np.sqrt(np.maximum(u2_raw, 0.0))
-    v = np.sign(np.where(np.isclose(ab, 0.0), 1.0, ab)) * np.sqrt(np.maximum(v2_raw, 0.0))
+    v = np.sign(np.where(np.abs(ab) <= tol * denom_scale, 1.0, ab)) * np.sqrt(np.maximum(v2_raw, 0.0))
     w = np.sqrt(np.maximum(w2_raw, 0.0))
 
     uvw = np.stack([u, v, w], axis=-1)
@@ -424,5 +424,6 @@ def error_statistics(
         "max_norm": float(flat_norm.max()) if flat_norm.size else float("nan"),
         "p95_norm": float(np.percentile(flat_norm, 95)) if flat_norm.size else float("nan"),
         "mean_rel": float(flat_rel.mean()) if flat_rel.size else float("nan"),
+        "rms_rel": float(np.sqrt(np.mean(flat_rel**2))) if flat_rel.size else float("nan"),
         "p95_rel": float(np.percentile(flat_rel, 95)) if flat_rel.size else float("nan"),
     }

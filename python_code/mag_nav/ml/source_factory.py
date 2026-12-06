@@ -15,7 +15,7 @@ from importlib import import_module
 import numpy as np
 
 from ..source.base import MagneticSource
-from ..source.solenoid import Solenoid
+from ..source.solenoid import CrossedSolenoids, Solenoid
 
 SourceFactory = Callable[..., MagneticSource]
 
@@ -54,7 +54,36 @@ def _default_solenoid_factory(
     )
 
 
-SOURCE_FACTORY: SourceFactory | str = _default_solenoid_factory
+def _default_crossed_solenoids_factory(
+    beacon_id: int,
+    rng: np.random.Generator,
+    *,
+    sobol_row: np.ndarray | None = None,
+) -> MagneticSource:
+    """Основная фабрика маяков: две перпендикулярные катушки с токами A*cos(wt), A*sin(wt)."""
+    del beacon_id
+    if sobol_row is None:
+        u = rng.random(4)
+    else:
+        u = np.asarray(sobol_row, dtype=np.float64).reshape(-1)
+        if u.size < 4:
+            raise ValueError(f"sobol_row должен содержать >= 4 значений, получено {u.size}")
+    radius  = float(0.040 + (0.6 - 0.040) * u[0])
+    length  = float(0.070 + (1.0 - 0.070) * u[1])
+    n_turns = int(20   + (200 -  20)   * u[2])
+    current = float(0.2 + (4.0 - 0.2)  * u[3])
+    return CrossedSolenoids(
+        origin=np.zeros(3, dtype=np.float64),
+        n_turns=n_turns,
+        current=current,
+        radius=radius,
+        length=length,
+        n_quad=48,
+        quadrant_policy="off",
+    )
+
+
+SOURCE_FACTORY: SourceFactory | str = _default_crossed_solenoids_factory
 
 
 def sobol_beacon_params(n: int, seed: int) -> np.ndarray:

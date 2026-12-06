@@ -346,36 +346,15 @@ class NearFieldCorrector:
             pred_scaled = self.model(torch.from_numpy(scaled).to(self.device_)).detach().cpu().numpy()
         return np.asarray(self.scaler_y.inverse_transform(pred_scaled), dtype=np.float64)
 
-    def _feature_index(self, name: str) -> int:
-        if name in self.feature_names:
-            return self.feature_names.index(name)
-        for prefix in ("t0_",):
-            candidate = prefix + name
-            if candidate in self.feature_names:
-                return self.feature_names.index(candidate)
-        for i, f in enumerate(self.feature_names):
-            if f == name or f.endswith("_" + name):
-                return i
-        raise ValueError(
-            f"Признак {name!r} не найден в feature_names "
-            f"(первые 5: {self.feature_names[:5]}…)"
-        )
-
     def predict_delta(
         self,
         X: ArrayLike,
         r_dip: ArrayLike | None = None,
-        *,
-        src_s: ArrayLike | None = None,
-        apply_gate: bool | None = None,
     ) -> NDArray[np.float64]:
         """Предсказать поправку в метрах в системе координат маяка.
 
-        Для ``target_mode="envelope"`` множитель ``env=s²/r`` применяется здесь,
-        поэтому возвращаемое значение — всегда метры.
-
-        Аргумент ``apply_gate`` управляет применением «шелевого» гейта:
-        внутри сферы ``r < shell_k_min·s`` поправка обнуляется.
+        Инференс не использует скрытые параметры геометрии маяка (``source_*``,
+        ``src_s``).
         """
         arr = np.asarray(X, dtype=np.float64)
         if arr.ndim == 1:
@@ -399,54 +378,11 @@ class NearFieldCorrector:
             if radius.size != len(arr):
                 raise ValueError("r_dip должен содержать одно значение на пример")
             prediction = prediction * radius[:, None]
-
         elif mode == "envelope":
-            s_arr = _resolve("src_s", src_s)
-            r_arr = _resolve("dip_r", r_dip)
-            if s_arr is None or r_arr is None:
-                raise ValueError(
-                    "target_mode='envelope' требует src_s и r_dip "
-                    "(либо как аргументы, либо как признаки в X)"
-                )
-            if s_arr.size != len(arr) or r_arr.size != len(arr):
-                raise ValueError("src_s/r_dip должны содержать по одному значению на пример")
-            k_min = float(getattr(self.feature_config, "shell_k_min", 1.1))
-            env = (s_arr ** 2) / np.maximum(r_arr, k_min * np.maximum(s_arr, 1e-12))
-            delta = prediction * env[:, None]
-
-            # страховочный кламп |δ| ≤ u_max · env — «пол сети» не выходит за
-            # физически разумную оболочку даже при переполнении сети.
-            if self.u_max_ is not None and self.u_max_ > 0:
-                norms = np.linalg.norm(delta, axis=1)
-                limit = self.u_max_ * env
-                scale = np.minimum(1.0, limit / np.maximum(norms, 1e-12))
-                delta = delta * scale[:, None]
-            prediction = delta
-
-        # --- гейт: внутри описанной сферы коррекция не гарантирована ---
-        if apply_gate is None:
-            apply_gate = bool(getattr(self.feature_config, "envelope_gate", True))
-
-        if apply_gate:
-            k_min = float(getattr(self.feature_config, "shell_k_min", 1.1))
-            s_arr = _resolve("src_s", src_s)
-            r_arr = _resolve("dip_r", r_dip)
-            if s_arr is None or r_arr is None:
-                logger.warning(
-                    "apply_gate=True, но src_s/r_dip недоступны — гейт пропущен. "
-                    "Передайте src_s/r_dip явно или убедитесь, что модель обучена "
-                    "с признаком src_s."
-                )
-            else:
-                inside = r_arr < k_min * np.maximum(s_arr, 1e-12)
-                if np.any(inside):
-                    logger.warning(
-                        "Shell gate: %d/%d точек внутри shell_k_min=%.2f·s — "
-                        "поправка обнулена.",
-                        int(inside.sum()), len(inside), k_min,
-                    )
-                    prediction = prediction.copy()
-                    prediction[inside] = 0.0
+            raise ValueError(
+                "target_mode='envelope' требует скрытый параметр src_s при инференсе "
+                "и запрещён политикой отсутствия утечек геометрии маяка."
+            )
 
         return prediction
 

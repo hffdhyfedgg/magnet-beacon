@@ -25,7 +25,7 @@ class MLConfig:
     window_size: int = 1
     use_raw_ab: bool = False
     use_invariants: bool = True
-    include_beacon_params: bool = True
+    include_beacon_params: bool = False
     target_mode: Literal["meters", "relative", "envelope"] = "meters"
     padding: Literal["repeat_first", "drop"] = "repeat_first"
     split_mode: Literal["by_trajectory", "by_beacon"] = "by_trajectory"
