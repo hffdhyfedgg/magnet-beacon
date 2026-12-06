@@ -7,19 +7,24 @@
 
 Топологические обёртки (``assert_sealed``, ``assert_forbidden_imports``) здесь
 не проверяются: они делегируют pytest-archon и работают на настоящем дереве проекта
-в ``test_doctrine.py``.
+в ``test_doctrine.py``. Исключение — ``assert_allowed_imports``: он читает исходники
+сам, без archon, поэтому проверяется здесь на настоящих временных файлах (синтетический
+модуль в ``sys.modules`` для него бесполезен — у него нет ни файла, ни ``__spec__``).
 """
 
 import abc
+import importlib
 import sys
 import types
 from collections.abc import Callable, Collection, Iterator, Sequence
+from pathlib import Path
 from typing import Annotated, NewType, Protocol, TypeVar
 
 import deal
 import pytest
 
 from architecture._helpers import (
+    assert_allowed_imports,
     assert_boundary_types,
     assert_has_deal_purity,
     assert_open_typed_signature,
@@ -344,3 +349,278 @@ def test_missing_tool_is_an_instructive_failure(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setitem(sys.modules, "pytest_archon", None)
     with pytest.raises(AssertionError, match="Инструменты"):
         assert_sealed("mag_nav.convention", "mag_nav")
+
+
+# --- Белый список зависимостей -----------------------------------------------
+
+
+@pytest.fixture
+def source_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Callable[[dict[str, str]], None]]:
+    """Разложить настоящие .py-файлы во временном каталоге и сделать их импортируемыми.
+
+    Ключи словаря — пути от корня каталога, значения — содержимое файлов. Файлы не
+    исполняются проверкой, поэтому в них можно писать любые несуществующие библиотеки.
+    """
+    monkeypatch.syspath_prepend(str(tmp_path))
+    roots: set[str] = set()
+
+    def _write(files: dict[str, str]) -> None:
+        for relative, text in files.items():
+            path = tmp_path / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            roots.add(relative.split("/")[0])
+        importlib.invalidate_caches()
+
+    yield _write
+    for name in list(sys.modules):
+        if name.split(".")[0] in roots:
+            del sys.modules[name]
+
+
+@pytest.mark.parametrize(
+    ("statement", "culprit"),
+    [
+        ("import pandas", "pandas"),
+        ("from pandas.core.api import DataFrame", "pandas.core.api"),
+        ("import numpytools", "numpytools"),
+        ("import wl_bad.ml.trainer", "wl_bad.ml.trainer"),
+        ("from wl_bad import ml", "wl_bad.ml"),
+        ("from wl_bad.convention_extra import X", "wl_bad.convention_extra"),
+        ("import wl_bad", "wl_bad"),
+        ("from ..other import X", "..other (относительный импорт выше корня дерева)"),
+        ("from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import pandas", "pandas"),
+        ("def build():\n    import pandas", "pandas"),
+    ],
+    ids=[
+        "external",
+        "external_submodule",
+        "prefix_boundary",
+        "project_dotted",
+        "project_through_container",
+        "project_prefix_boundary",
+        "bare_container_import",
+        "relative_escape",
+        "type_checking",
+        "function_local",
+    ],
+)
+def test_foreign_import_is_caught(
+    source_tree: Callable[[dict[str, str]], None], statement: str, culprit: str
+) -> None:
+    """Всё, что вне белого списка, ловится — включая точки, о которые легко споткнуться.
+
+    Префикс ``numpy`` не разрешает ``numpytools``, ``from X import y`` не прячется
+    за точками, а импорты внутри функций и под TYPE_CHECKING видны так же, как верхние.
+    """
+    source_tree({"wl_bad/__init__.py": "", "wl_bad/leaf.py": statement + "\n"})
+    with pytest.raises(AssertionError, match="Зависимости") as exc:
+        assert_allowed_imports(
+            "wl_bad.leaf",
+            allowed_project=("wl_bad.convention",),
+            allowed_external=("numpy",),
+            root="wl_bad",
+        )
+    assert any(line.endswith(f" — {culprit}") for line in str(exc.value).splitlines()), (
+        f"ожидалось нарушение по {culprit!r}, получено:\n{exc.value}"
+    )
+
+
+def test_container_is_not_reported_when_leaf_is_allowed(
+    source_tree: Callable[[dict[str, str]], None], tmp_path: Path
+) -> None:
+    """``from pkg import convention, ml`` — виноват только ml, а не пакет-контейнер.
+
+    Ложное падение на контейнере заставило бы вписать в белый список весь пакет,
+    то есть одним движением открыть все соседние слои.
+    """
+    source_tree(
+        {
+            "wl_mix/__init__.py": "",
+            "wl_mix/convention.py": "",
+            "wl_mix/ml.py": "",
+            "wl_mix/leaf.py": "from wl_mix import convention, ml\n",
+        }
+    )
+    with pytest.raises(AssertionError, match="Зависимости") as exc:
+        assert_allowed_imports(
+            "wl_mix.leaf",
+            allowed_project=("wl_mix.convention",),
+            allowed_external=(),
+            root="wl_mix",
+        )
+    reported = [line for line in str(exc.value).splitlines() if line.startswith("  ")]
+    assert reported == [f"  {tmp_path / 'wl_mix' / 'leaf.py'}:1 — wl_mix.ml"]
+
+
+def test_whitelisted_and_implicit_imports_pass(
+    source_tree: Callable[[dict[str, str]], None],
+) -> None:
+    """Разрешённое и неявно разрешённое не должно давать ложных падений."""
+    source_tree(
+        {
+            "wl_ok/__init__.py": "",
+            "wl_ok/convention.py": "SYSTEM = 'right_handed'\n",
+            "wl_ok/leaf.py": (
+                "from __future__ import annotations\n"
+                "import dataclasses\n"
+                "from collections.abc import Sequence\n"
+                "import numpy.linalg as la\n"
+                "from numpy import ndarray\n"
+                "import wl_ok.convention\n"
+                "from wl_ok import convention\n"
+                "from . import convention as local\n"
+            ),
+        }
+    )
+    assert_allowed_imports(
+        "wl_ok.leaf",
+        allowed_project=("wl_ok.convention",),
+        allowed_external=("numpy",),
+        root="wl_ok",
+    )
+
+
+def test_stdlib_needs_no_declaration(source_tree: Callable[[dict[str, str]], None]) -> None:
+    """Стандартная библиотека разрешена и при нулевых списках: SPEC.md её не перечисляет."""
+    source_tree(
+        {
+            "wl_std/__init__.py": "",
+            "wl_std/leaf.py": (
+                "from __future__ import annotations\n"
+                "import dataclasses\n"
+                "import enum\n"
+                "from collections.abc import Sequence\n"
+                "from typing import Annotated\n"
+            ),
+        }
+    )
+    assert_allowed_imports(
+        "wl_std.leaf", allowed_project=(), allowed_external=(), root="wl_std"
+    )
+
+
+def test_package_internal_relative_imports_are_not_dependencies(
+    source_tree: Callable[[dict[str, str]], None],
+) -> None:
+    """Свои внутренности пакета, в том числе в __init__.py, не считаются зависимостью."""
+    source_tree(
+        {
+            "wl_inner/__init__.py": "from .core import Thing\n",
+            "wl_inner/core.py": "from ._backend import Impl\n\nThing = Impl\n",
+            "wl_inner/_backend.py": "Impl = object\n",
+        }
+    )
+    assert_allowed_imports(
+        "wl_inner", allowed_project=(), allowed_external=(), root="wl_inner"
+    )
+
+
+def test_package_subsystem_is_scanned_recursively(
+    source_tree: Callable[[dict[str, str]], None],
+) -> None:
+    """У пакета проверяются все файлы, а не только __init__.py: иначе запрет обходится."""
+    source_tree(
+        {
+            "wl_pkg/__init__.py": "",
+            "wl_pkg/core.py": "from ._backend import Impl\n",
+            "wl_pkg/_backend.py": "import pandas\n",
+        }
+    )
+    with pytest.raises(AssertionError, match="Зависимости") as exc:
+        assert_allowed_imports(
+            "wl_pkg", allowed_project=(), allowed_external=(), root="wl_pkg"
+        )
+    message = str(exc.value)
+    assert "_backend.py:1 — pandas" in message
+    assert "core.py" not in message, "свой относительный импорт попал в нарушения"
+
+
+@pytest.mark.parametrize(
+    ("statement", "project", "external"),
+    [
+        ("import numpy", (), ()),
+        ("import wl_zero.convention", (), ("numpy",)),
+        ("import numpy", ("wl_zero.convention",), ()),
+    ],
+    ids=["both_empty", "project_empty", "external_empty"],
+)
+def test_empty_list_means_zero_dependencies(
+    source_tree: Callable[[dict[str, str]], None],
+    statement: str,
+    project: tuple[str, ...],
+    external: tuple[str, ...],
+) -> None:
+    """Пусто — это «ноль зависимостей» по SPEC.md, а не «ограничений нет»."""
+    source_tree(
+        {
+            "wl_zero/__init__.py": "",
+            "wl_zero/convention.py": "",
+            "wl_zero/leaf.py": statement + "\n",
+        }
+    )
+    with pytest.raises(AssertionError, match="Зависимости"):
+        assert_allowed_imports(
+            "wl_zero.leaf", allowed_project=project, allowed_external=external, root="wl_zero"
+        )
+
+
+@pytest.mark.parametrize(
+    ("statement", "project", "external"),
+    [
+        ("import wl_swap.convention", (), ("wl_swap.convention",)),
+        ("import numpy", ("numpy",), ()),
+    ],
+    ids=["project_in_external_list", "external_in_project_list"],
+)
+def test_lists_are_not_interchangeable(
+    source_tree: Callable[[dict[str, str]], None],
+    statement: str,
+    project: tuple[str, ...],
+    external: tuple[str, ...],
+) -> None:
+    """Проектное имя ищется только в проектном списке, стороннее — только в стороннем."""
+    source_tree(
+        {
+            "wl_swap/__init__.py": "",
+            "wl_swap/convention.py": "",
+            "wl_swap/leaf.py": statement + "\n",
+        }
+    )
+    with pytest.raises(AssertionError, match="Зависимости"):
+        assert_allowed_imports(
+            "wl_swap.leaf", allowed_project=project, allowed_external=external, root="wl_swap"
+        )
+
+
+def test_undeclared_whitelist_is_skipped(source_tree: Callable[[dict[str, str]], None]) -> None:
+    """Оба None — подсистема без SPEC.md, правило не применяется (как pure=False)."""
+    source_tree({"wl_skip/__init__.py": "", "wl_skip/leaf.py": "import pandas\n"})
+    assert_allowed_imports(
+        "wl_skip.leaf", allowed_project=None, allowed_external=None, root="wl_skip"
+    )
+
+
+@pytest.mark.parametrize(
+    ("project", "external"),
+    [((), None), (None, ())],
+    ids=["external_missing", "project_missing"],
+)
+def test_half_declared_whitelist_is_caught(
+    project: tuple[str, ...] | None, external: tuple[str, ...] | None
+) -> None:
+    """Половина списка — не «частичная проверка», а отказ: иначе дыра молча зелёная."""
+    with pytest.raises(AssertionError, match="наполовину"):
+        assert_allowed_imports(
+            "wl_half.leaf", allowed_project=project, allowed_external=external, root="wl_half"
+        )
+
+
+def test_missing_subsystem_is_an_instructive_failure() -> None:
+    """Ненайденная подсистема — внятный отказ с тегом, а не ModuleNotFoundError."""
+    with pytest.raises(AssertionError, match="Зависимости"):
+        assert_allowed_imports(
+            "wl_absent.leaf", allowed_project=(), allowed_external=(), root="wl_absent"
+        )

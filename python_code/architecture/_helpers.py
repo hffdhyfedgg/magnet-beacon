@@ -21,6 +21,9 @@
   и ``iter_public_operations`` — уже квалифицированные, готовые для сообщения;
 * префиксы типов — имена модулей или их начала по границам точек: ``"sympy"`` ловит
   ``sympy`` и ``sympy.core.expr``, но не ``sympytools``;
+* белый список зависимостей (``assert_allowed_imports``) — тоже префиксы по границам
+  точек: ``"numpy"`` разрешает ``numpy.linalg``, но не ``"numpytools"``; в отличие от
+  словаря границы пустой кортеж означает «ноль зависимостей», а не «не задано»;
 * шаблоны импортов — glob-шаблоны pytest-archon, где ``*`` перекрывает и точки:
   ``"mag_nav.ml*"`` ловит весь подпакет целиком.
 
@@ -34,11 +37,15 @@
 Требуется Python 3.10 и новее (``inspect.signature(eval_str=True)``, ``types.UnionType``).
 """
 
+import ast
 import importlib
+import importlib.util
 import inspect
+import sys
 import types
 import typing
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
 from typing import Annotated, NewType, Union, get_args, get_origin, get_type_hints
 
 # Формы, которые выглядят как значения, но являются алиасами типов:
@@ -238,6 +245,222 @@ def assert_forbidden_imports(package: str, forbidden: Sequence[str], root: str) 
             f"forbid_imports в policies.py осознанно, с объяснением в CONTRACT_<name>.md.\n"
             f"Нарушители:\n{exc}"
         ) from exc
+
+
+def assert_allowed_imports(
+    package: str,
+    *,
+    allowed_project: Sequence[str] | None,
+    allowed_external: Sequence[str] | None,
+    root: str,
+) -> None:
+    """Подсистема импортирует только то, что человек разрешил в ``SPEC.md``.
+
+    Пара к ``assert_forbidden_imports``: там чёрный список («эти слои нельзя»), здесь
+    белый («можно только это»). Белый сильнее любого чёрного — ловит и заранее не
+    названные библиотеки, поэтому в изолированной подсистеме он основной.
+
+    Оба списка — префиксы имён модулей по границам точек: ``"numpy"`` разрешает
+    ``numpy.linalg``, но не ``numpytools``; ``"mag_nav.convention"`` разрешает лист и
+    всё внутри него, но не ``mag_nav.convention_extra``. Списки не взаимозаменяемы:
+    имя под ``root`` ищется только в ``allowed_project``, остальные — только
+    в ``allowed_external``.
+
+    Полярность пустого значения — как в ``SPEC.md``, а не как у словаря границы:
+
+    * ``()`` — ноль зависимостей этого вида;
+    * ``None`` — список не объявлен, правило не применяется (подсистема без ``SPEC.md``);
+    * объявлен ровно один из двух — ошибка: незаполненная половина молча снимала бы
+      проверку и подсистема считалась бы изолированной без всяких оснований.
+
+    Разрешено всегда, без объявления:
+
+    * стандартная библиотека (``sys.stdlib_module_names``) и ``__future__``: списки
+      ``SPEC.md`` описывают проектные и сторонние зависимости, а ``dataclasses`` или
+      ``collections.abc`` есть в любом листе. Опасные модули стандартной библиотеки
+      (``os``, ``socket``, ``subprocess``) — предмет гигиены ``ruff`` и ``deal lint``,
+      а не топологии;
+    * внутренние модули самой подсистемы: ``from ._core import Impl`` — не зависимость.
+
+    Пакет-контейнер разрешённого листа разрешён только в форме ``from pkg import leaf``:
+    без импорта пакета до листа не добраться. ``import pkg`` целиком не разрешён — он
+    открывает доступ ко всем соседям сразу, а белый список называет листья.
+
+    Механизм — разбор исходников (``ast``), а не pytest-archon: у archon есть «не должен
+    импортировать X», но нет «смеет импортировать только X». Файлы читаются, но не
+    исполняются; видно всё — импорты внутри функций, под ``if TYPE_CHECKING``
+    и относительные. Слепая зона одна и общая с archon: динамический
+    ``importlib.import_module("pandas")`` строкой не виден.
+
+    ``package`` может быть и модулем, и пакетом: у пакета обходятся все ``.py`` внутри,
+    включая ``__init__.py`` и приватные ``_*.py`` — их зависимости такие же зависимости
+    подсистемы.
+    """
+    if allowed_project is None and allowed_external is None:
+        return
+    assert allowed_project is not None and allowed_external is not None, (
+        f"[ДОКТРИНА: Зависимости] у {package} белый список объявлен наполовину: "
+        f"allowed_project={allowed_project!r}, allowed_external={allowed_external!r}.\n"
+        f"Почему нельзя: незаполненная половина молча снимает проверку, и подсистема "
+        f"выглядит изолированной, хотя половина её зависимостей никем не разрешена.\n"
+        f"Как исправить: перенеси из SPEC.md оба поля блока dependencies — allowed_project "
+        f"и allowed_external; если зависимостей нет, ставь пустой кортеж (), а не None."
+    )
+
+    project = tuple(allowed_project)
+    external = tuple(allowed_external)
+
+    def is_allowed(target: str) -> bool:
+        head = target.split(".")[0]
+        if head == "__future__" or _module_under(target, package):
+            return True
+        if _module_under(target, root):
+            return any(_module_under(target, prefix) for prefix in project)
+        if head in sys.stdlib_module_names:
+            return True
+        return any(_module_under(target, prefix) for prefix in external)
+
+    def is_container(target: str) -> bool:
+        """Пакет, внутри которого лежит разрешённый лист: путь к нему, а не зависимость."""
+        return any(_module_under(prefix, target) for prefix in (*project, *external))
+
+    violations: list[tuple[str, int, str]] = []
+    for module_name, path, is_package in _iter_source_files(package):
+        for node in ast.walk(_parse_source(path)):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            for target in _import_violations(
+                node, module_name, is_package, is_allowed, is_container
+            ):
+                violations.append((str(path), node.lineno, target))
+
+    assert not violations, (
+        f"[ДОКТРИНА: Зависимости] {package} импортирует то, чего нет в белом списке.\n"
+        f"Почему нельзя: список зависимостей человек зафиксировал в SPEC.md до старта "
+        f"проектирования; на нём держится изоляция подсистемы и свобода замены бэкенда. "
+        f"Молча добавленный импорт тянет чужой слой в ядро и делает замену ломом.\n"
+        f"Как исправить: убери импорт и вырази нужное разрешёнными средствами (данные "
+        f"или Protocol параметром, стандартная библиотека, свой тип). Если зависимость "
+        f"действительно нужна — это решение человека, а не агента: ESCALATE с обоснованием, "
+        f"затем правка dependencies.allowed_project / allowed_external в SPEC.md и перенос "
+        f"в allowed_project_imports / allowed_external_imports в policies.py.\n"
+        f"Разрешено: проектные {project}, сторонние {external}; стандартная библиотека "
+        f"и внутренние модули самой подсистемы разрешены всегда.\n"
+        f"Нарушители:\n"
+        + "\n".join(
+            f"  {where}:{line} — {target}" for where, line, target in sorted(violations)
+        )
+    )
+
+
+def _iter_source_files(package: str) -> Iterator[tuple[str, Path, bool]]:
+    """Отдать ``(имя модуля, путь к файлу, признак пакета)`` для исходников подсистемы.
+
+    Путь берётся через ``importlib.util.find_spec``: сам лист не исполняется (импортируются
+    только родительские пакеты), а раскладка репозитория (``src/`` или плоская) значения
+    не имеет.
+    """
+    reason = ""
+    try:
+        spec = importlib.util.find_spec(package)
+    except (ImportError, ValueError, AttributeError) as exc:
+        spec, reason = None, f": {exc}"
+
+    assert spec is not None, (
+        f"[ДОКТРИНА: Зависимости] подсистема {package} не найдена{reason}.\n"
+        f"Почему нельзя: несуществующая подсистема делает правило молча зелёным, "
+        f"а изоляция остаётся непроверенной.\n"
+        f"Как исправить: создай файл подсистемы (этап architect:signatures) либо поправь "
+        f"имя в policies.py; если подсистема ещё не проектируется — убери её запись."
+    )
+
+    locations = spec.submodule_search_locations
+    if locations is None:
+        origin = spec.origin
+        assert origin is not None and origin.endswith(".py"), (
+            f"[ДОКТРИНА: Зависимости] у {package} нет исходного .py-файла (origin={origin!r}).\n"
+            f"Почему нельзя: белый список читается из исходников; расширение или встроенный "
+            f"модуль проверить нечем, а пропускать проверку нельзя.\n"
+            f"Как исправить: подсистема обязана быть Python-файлом внутри дерева проекта."
+        )
+        yield package, Path(origin), False
+        return
+
+    for location in locations:
+        directory = Path(location)
+        for path in sorted(directory.rglob("*.py")):
+            parts = path.relative_to(directory.parent).with_suffix("").parts
+            is_package = parts[-1] == "__init__"
+            yield ".".join(parts[:-1] if is_package else parts), path, is_package
+
+
+def _parse_source(path: Path) -> ast.Module:
+    """Разобрать файл в синтаксическое дерево, не исполняя его."""
+    try:
+        return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError) as exc:
+        raise AssertionError(
+            f"[ДОКТРИНА: Зависимости] файл {path} не читается как исходник: {exc}.\n"
+            f"Почему нельзя: непрочитанный файл — это непроверенные зависимости, "
+            f"а молча зелёная доктрина хуже красной.\n"
+            f"Как исправить: почини файл (кодировка UTF-8, синтаксис Python) и повтори прогон."
+        ) from exc
+
+
+def _import_violations(
+    node: ast.Import | ast.ImportFrom,
+    module_name: str,
+    is_package: bool,
+    is_allowed: Callable[[str], bool],
+    is_container: Callable[[str], bool],
+) -> Iterator[str]:
+    """Отдать запрещённые цели одного оператора импорта.
+
+    У ``from X import a, b`` проверяется и сам X, и цели ``X.a`` / ``X.b``. Пока X
+    разрешён префиксом, разрешены и все цели внутри него — поэтому отдельные имена
+    имеют значение только у пакета-контейнера: ``from mag_nav import convention, ml``
+    при разрешённом ``mag_nav.convention`` даёт нарушение ровно по ``mag_nav.ml``.
+    """
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            if not is_allowed(alias.name):
+                yield alias.name
+        return
+
+    base = _absolute_from_module(node, module_name, is_package)
+    if base is None:
+        yield f"{'.' * node.level}{node.module or ''} (относительный импорт выше корня дерева)"
+        return
+    if is_allowed(base):
+        return
+    if not is_container(base):
+        yield base  # чужой модуль целиком: одна строка на оператор, а не по имени
+        return
+    for alias in node.names:
+        target = f"{base}.{alias.name}"
+        if not is_allowed(target):
+            yield target
+
+
+def _absolute_from_module(node: ast.ImportFrom, module_name: str, is_package: bool) -> str | None:
+    """Абсолютное имя модуля-источника у ``from ... import``; ``None`` — выше корня.
+
+    Без приведения ``from ..ml import trainer`` молча проходил бы белый список: точки
+    не попадают ни под один префикс. Точка отсчёта у обычного файла — его пакет,
+    у ``__init__.py`` — он сам.
+    """
+    if not node.level:
+        return node.module
+    parts = module_name.split(".")
+    if not is_package:
+        parts = parts[:-1]
+    up = node.level - 1
+    if up >= len(parts):
+        return None
+    base = parts[: len(parts) - up]
+    if node.module:
+        base += node.module.split(".")
+    return ".".join(base)
 
 
 # --- Словарь границы: какие типы вообще смеют стоять в сигнатурах -------------
