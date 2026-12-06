@@ -529,6 +529,17 @@ def solve_position_parametric(
             ad, bd = crossed_solenoids_ab(r_dip_bar, 1.0, 0.0, 0.0, n_quad=n_quad)
             e_dip = (np.concatenate([ad, bd]) - y_bar) / y_norm
             res_dip = float(np.linalg.norm(e_dip))
+            if s_bar == 0.0:
+                # Точный диполь: LM-итерации не требуются
+                pos_out[i] = r_ref * r_dip_bar
+                conv_out[i] = True
+                iters_out[i] = 0
+                res_dip_out[i] = res_dip
+                res_fin_out[i] = res_dip
+                valid_out[i] = True
+                fallback_out[i] = False
+                restarted_out[i] = False
+                continue
         else:
             res_dip = float("inf")
 

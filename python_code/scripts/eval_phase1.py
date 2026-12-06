@@ -7,16 +7,18 @@
 3. ML Calibrator + LM Decoder (offline ``calibrate`` и каузальный online ``CalibratorState.update``)
 4. Oracle LM (точные R, L)
 
-Проверяет все 5 обязательных критериев приёмки Фазы 1, выводит читаемый отчёт
-в консоль и сохраняет ``phase1_report.md`` и ``phase1_report.json``.
+Поддерживает многопоточный/многопроцессный расчёт по траекториям (``--workers 0`` = все CPU),
+warm-start по кадрам траектории и вывод прогресса в реальном времени.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing as mp
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -33,10 +35,10 @@ from mag_nav.ml.calibrator import (
     correct,
     load_calibrator_checkpoint,
 )
+from mag_nav.ml.config import available_cpu_count
 from mag_nav.ml.ekf_baseline import CVEKFConfig, run_causal_cv_ekf, tune_cv_ekf_on_val
 from mag_nav.ml.trajectory_dataset import (
     NoiseAugmentConfig,
-    SplitType,
     TrajectoryCache,
     TrajectoryRecord,
     augment_trajectory,
@@ -61,6 +63,17 @@ RHO_BIN_LABELS: list[str] = [
 ]
 EPS: float = 1e-30
 
+# Кэш модели внутри worker-процесса (инициализируется 1 раз на процесс)
+_WORKER_MODEL: Any = None
+
+
+def _init_eval_worker(ckpt_path_str: str) -> None:
+    global _WORKER_MODEL
+    import torch
+
+    torch.set_num_threads(1)
+    _WORKER_MODEL, _ = load_calibrator_checkpoint(ckpt_path_str, device="cpu")
+
 
 def _bin_stats(err: NDArray[np.float64], valid: NDArray[np.bool_]) -> dict[str, float]:
     mask = np.asarray(valid, dtype=bool) & np.isfinite(err)
@@ -77,95 +90,154 @@ def _bin_stats(err: NDArray[np.float64], valid: NDArray[np.bool_]) -> dict[str, 
     }
 
 
+def _eval_single_trajectory(
+    task: tuple[TrajectoryRecord, CVEKFConfig, NoiseAugmentConfig, int, int],
+    model: Any | None = None,
+) -> dict[str, Any]:
+    """Оценить все 4 системы на одной траектории (warm-start по соседним кадрам)."""
+    rec, ekf_cfg, noise_cfg, traj_seed, n_quad = task
+    mdl = _WORKER_MODEL if model is None else model
+    rng = np.random.default_rng(traj_seed)
+
+    a_m, b_m, b0_used, _ = augment_trajectory(rec.a_true, rec.b_true, rec.b0_true, rng, noise_cfg)
+    t_len = rec.r_true.shape[0]
+    rho_t = np.linalg.norm(rec.r_true, axis=-1) / rec.s
+
+    # 1. Pure Dipole
+    dip = solve_position(a_m, b_m, b0_used, quadrant_policy="relaxed")
+    dip_ok = dip.valid & np.all(np.isfinite(dip.points), axis=-1) & np.all(dip.points >= -1e-9, axis=-1)
+    dip_e = np.where(dip_ok, np.linalg.norm(dip.points - rec.r_true, axis=-1), np.nan)
+
+    # 2. Causal CV-EKF
+    ekf_pos = run_causal_cv_ekf(dip.points, dip_ok, ekf_cfg)
+    ekf_ok = np.all(np.isfinite(ekf_pos), axis=-1)
+    ekf_e = np.where(ekf_ok, np.linalg.norm(ekf_pos - rec.r_true, axis=-1), np.nan)
+
+    # 3a. ML Offline (с warm-start по кадрам)
+    cal_off = calibrate(mdl, a_m, b_m, b0_used, init_window=16)
+    off_pos = np.full((t_len, 3), np.nan, dtype=np.float64)
+    off_val = np.zeros(t_len, dtype=np.bool_)
+    if cal_off.R_hat == 0.0 and cal_off.L_hat == 0.0 and np.all(dip_ok):
+        off_pos = dip.points.copy()
+        off_val = dip_ok.copy()
+    else:
+        prev_p = None
+        for t in range(t_len):
+            st = correct(a_m[t], b_m[t], cal_off, b0_used, r_init=prev_p, n_quad=n_quad)
+            off_pos[t] = st.position
+            off_val[t] = bool(st.valid)
+            if bool(st.valid):
+                prev_p = st.position
+    off_e = np.where(off_val, np.linalg.norm(off_pos - rec.r_true, axis=-1), np.nan)
+
+    # 3b. ML Causal Online (O(T) кэш признаков в CalibratorState + warm-start)
+    state = CalibratorState(mdl, b0_used, init_window=16)
+    on_pos = np.full((t_len, 3), np.nan, dtype=np.float64)
+    on_val = np.zeros(t_len, dtype=np.bool_)
+    prev_p = None
+    for t in range(t_len):
+        cal_t = state.update(a_m[t], b_m[t])
+        sol_t = correct(a_m[t], b_m[t], cal_t, b0_used, r_init=prev_p, n_quad=n_quad)
+        on_pos[t] = sol_t.position
+        on_val[t] = bool(sol_t.valid)
+        if bool(sol_t.valid):
+            prev_p = sol_t.position
+    on_e = np.where(on_val, np.linalg.norm(on_pos - rec.r_true, axis=-1), np.nan)
+
+    # 4. Oracle LM (с warm-start по кадрам)
+    or_pos = np.full((t_len, 3), np.nan, dtype=np.float64)
+    or_val = np.zeros(t_len, dtype=np.bool_)
+    prev_p = None
+    for t in range(t_len):
+        sol_or = solve_position_parametric(
+            a_m[t], b_m[t], b0_used, rec.radius, rec.length,
+            r_init=prev_p, n_quad=n_quad, apply_safeguard=True,
+        )
+        or_pos[t] = sol_or.position
+        or_val[t] = bool(sol_or.valid)
+        if bool(sol_or.valid):
+            prev_p = sol_or.position
+    or_e = np.where(or_val, np.linalg.norm(or_pos - rec.r_true, axis=-1), np.nan)
+
+    return {
+        "rho": rho_t,
+        "regime": rec.regime,
+        "s": rec.s,
+        "conf": cal_off.conf,
+        "errs": {
+            "dipole": dip_e,
+            "ekf": ekf_e,
+            "ml_offline": off_e,
+            "ml_online": on_e,
+            "oracle_lm": or_e,
+        },
+        "vals": {
+            "dipole": dip_ok,
+            "ekf": ekf_ok,
+            "ml_offline": off_val,
+            "ml_online": on_val,
+            "oracle_lm": or_val,
+        },
+    }
+
+
 def _evaluate_split_noise_mode(
+    ckpt_path: Path,
     model: Any,
     test_records: list[TrajectoryRecord],
     ekf_cfg: CVEKFConfig,
     noise_cfg: NoiseAugmentConfig,
     *,
     seed: int,
-    n_quad: int = 48,
+    n_quad: int,
+    n_workers: int,
+    label: str,
 ) -> dict[str, Any]:
-    """Прогнать все 4 системы на test-траекториях и сгруппировать по бинам rho."""
-    rng = np.random.default_rng(seed)
+    """Прогнать все 4 системы на test-траекториях (параллельно при n_workers > 1)."""
+    t0 = time.perf_counter()
+    child_seeds = np.random.SeedSequence(seed).spawn(len(test_records))
+    tasks = [
+        (rec, ekf_cfg, noise_cfg, int(cs.generate_state(1, dtype=np.uint32)[0]), n_quad)
+        for rec, cs in zip(test_records, child_seeds, strict=True)
+    ]
+
+    eff_workers = max(1, min(n_workers, len(tasks)))
+    print(f"  [{label}] оценка {len(tasks)} траекторий (workers={eff_workers}, n_quad={n_quad})...", end=" ", flush=True)
+    if eff_workers == 1:
+        outputs = [_eval_single_trajectory(task, model=model) for task in tasks]
+    else:
+        chunksize = max(1, len(tasks) // (eff_workers * 4))
+        with ProcessPoolExecutor(
+            max_workers=eff_workers,
+            mp_context=mp.get_context("spawn"),
+            initializer=_init_eval_worker,
+            initargs=(str(ckpt_path),),
+        ) as pool:
+            outputs = list(pool.map(_eval_single_trajectory, tasks, chunksize=chunksize))
+    print(f"готово за {time.perf_counter() - t0:.1f} с", flush=True)
+
     methods = ("dipole", "ekf", "ml_offline", "ml_online", "oracle_lm")
-    errs: dict[str, list[NDArray[np.float64]]] = {m: [] for m in methods}
-    vals: dict[str, list[NDArray[np.bool_]]] = {m: [] for m in methods}
-    rhos_all: list[NDArray[np.float64]] = []
-    regimes_all: list[NDArray[np.str_]] = []
-    beacon_s_all: list[NDArray[np.float64]] = []
+    rhos_all = [o["rho"] for o in outputs]
+    regimes_all = [np.full(len(o["rho"]), o["regime"]) for o in outputs]
+    beacon_s_all = [np.full(len(o["rho"]), o["s"]) for o in outputs]
     confs_by_regime: dict[str, list[float]] = {}
-
-    for rec in test_records:
-        a_m, b_m, b0_used, _ = augment_trajectory(rec.a_true, rec.b_true, rec.b0_true, rng, noise_cfg)
-        t_len = rec.r_true.shape[0]
-        rho_t = np.linalg.norm(rec.r_true, axis=-1) / rec.s
-        rhos_all.append(rho_t)
-        regimes_all.append(np.full(t_len, rec.regime))
-        beacon_s_all.append(np.full(t_len, rec.s))
-
-        # 1. Pure Dipole
-        dip = solve_position(a_m, b_m, b0_used, quadrant_policy="relaxed")
-        dip_ok = dip.valid & np.all(np.isfinite(dip.points), axis=-1) & np.all(dip.points >= -1e-9, axis=-1)
-        dip_e = np.where(dip_ok, np.linalg.norm(dip.points - rec.r_true, axis=-1), np.nan)
-        errs["dipole"].append(dip_e)
-        vals["dipole"].append(dip_ok)
-
-        # 2. Causal CV-EKF
-        ekf_pos = run_causal_cv_ekf(dip.points, dip_ok, ekf_cfg)
-        ekf_ok = np.all(np.isfinite(ekf_pos), axis=-1)
-        ekf_e = np.where(ekf_ok, np.linalg.norm(ekf_pos - rec.r_true, axis=-1), np.nan)
-        errs["ekf"].append(ekf_e)
-        vals["ekf"].append(ekf_ok)
-
-        # 3a. ML Offline
-        cal_off = calibrate(model, a_m, b_m, b0_used, init_window=16)
-        confs_by_regime.setdefault(rec.regime, []).append(cal_off.conf)
-        sol_off = correct(a_m, b_m, cal_off, b0_used, n_quad=n_quad)
-        off_e = np.where(sol_off.valid, np.linalg.norm(sol_off.position - rec.r_true, axis=-1), np.nan)
-        errs["ml_offline"].append(off_e)
-        vals["ml_offline"].append(sol_off.valid)
-
-        # 3b. ML Causal Online
-        state = CalibratorState(model, b0_used, init_window=16)
-        on_pos = np.full((t_len, 3), np.nan, dtype=np.float64)
-        on_val = np.zeros(t_len, dtype=np.bool_)
-        prev_pos = None
-        for t in range(t_len):
-            cal_t = state.update(a_m[t], b_m[t])
-            sol_t = correct(a_m[t], b_m[t], cal_t, b0_used, r_init=prev_pos, n_quad=n_quad)
-            on_pos[t] = sol_t.position
-            on_val[t] = bool(sol_t.valid)
-            if bool(sol_t.valid):
-                prev_pos = sol_t.position
-        on_e = np.where(on_val, np.linalg.norm(on_pos - rec.r_true, axis=-1), np.nan)
-        errs["ml_online"].append(on_e)
-        vals["ml_online"].append(on_val)
-
-        # 4. Oracle LM
-        sol_or = solve_position_parametric(
-            a_m, b_m, b0_used, rec.radius, rec.length, n_quad=n_quad, apply_safeguard=True
-        )
-        or_e = np.where(sol_or.valid, np.linalg.norm(sol_or.position - rec.r_true, axis=-1), np.nan)
-        errs["oracle_lm"].append(or_e)
-        vals["oracle_lm"].append(sol_or.valid)
+    for o in outputs:
+        confs_by_regime.setdefault(o["regime"], []).append(float(o["conf"]))
 
     rho_cat = np.concatenate(rhos_all)
     reg_cat = np.concatenate(regimes_all)
     s_cat = np.concatenate(beacon_s_all)
-    e_cat = {m: np.concatenate(errs[m]) for m in methods}
-    v_cat = {m: np.concatenate(vals[m]) for m in methods}
+    e_cat = {m: np.concatenate([o["errs"][m] for o in outputs]) for m in methods}
+    v_cat = {m: np.concatenate([o["vals"][m] for o in outputs]) for m in methods}
 
     by_bin: dict[str, Any] = {}
     for (lo, hi), lbl in zip(RHO_BINS, RHO_BIN_LABELS, strict=True):
         m_bin = (rho_cat >= lo) & (rho_cat <= hi if hi == 15.0 else rho_cat < hi)
         by_bin[lbl] = {m: _bin_stats(e_cat[m][m_bin], v_cat[m][m_bin]) for m in methods}
 
-    # Агрегат [1.05, 3.0)
     m_near = (rho_cat >= 1.05) & (rho_cat < 3.0)
     near_105_30 = {m: _bin_stats(e_cat[m][m_near], v_cat[m][m_near]) for m in methods}
 
-    # Тест «не вреди» на far_only и near_axis траекториях маяков с большим s (верхняя половина s)
     s_med = float(np.median(s_cat))
     do_no_harm: dict[str, Any] = {}
     for reg in ("far_only", "near_axis"):
@@ -195,6 +267,8 @@ def _evaluate_split_noise_mode(
 def _test_pipeline_scale_covariance(
     model: Any,
     test_records: list[TrajectoryRecord],
+    *,
+    n_quad: int,
 ) -> dict[str, Any]:
     """Критерий 4: масштабная ковариантность всего пайплайна (Encoder + LM) для lam in {0.1, 10.0}."""
     rich_recs = [r for r in test_records if r.regime == "rich"][:4] or test_records[:4]
@@ -207,13 +281,15 @@ def _test_pipeline_scale_covariance(
             b0 = rec.b0_true
             dip0 = solve_position(a0, b0_vec, b0, quadrant_policy="relaxed")
             cal0 = calibrate(model, a0, b0_vec, b0, init_window=16)
-            sol0 = correct(a0, b0_vec, cal0, b0, max_iter=10)
+            sol0 = correct(a0, b0_vec, cal0, b0, max_iter=10, n_quad=n_quad)
 
             b0_s = (lam**3) * b0
-            a_s, b_s = crossed_solenoids_ab(lam * rec.r_true, b0_s, lam * rec.radius, lam * rec.length)
+            a_s, b_s = crossed_solenoids_ab(
+                lam * rec.r_true, b0_s, lam * rec.radius, lam * rec.length, n_quad=n_quad
+            )
             dip_s = solve_position(a_s, b_s, b0_s, quadrant_policy="relaxed")
             cal_s = calibrate(model, a_s, b_s, b0_s, init_window=16)
-            sol_s = correct(a_s, b_s, cal_s, b0_s, max_iter=10)
+            sol_s = correct(a_s, b_s, cal_s, b0_s, max_iter=10, n_quad=n_quad)
 
             ok = dip0.valid & dip_s.valid & sol0.valid & sol_s.valid
             if np.any(ok):
@@ -233,6 +309,8 @@ def _test_pipeline_scale_covariance(
 def _test_b0_robustness(
     model: Any,
     test_records: list[TrajectoryRecord],
+    *,
+    n_quad: int,
 ) -> dict[str, Any]:
     """Критерий 5: робастность к ошибке B0 (±1%), отношение ошибки к теоретическому |delta_B0/(3*B0)| <= 1.05."""
     rich_recs = [r for r in test_records if r.regime == "rich"][:6] or test_records[:6]
@@ -243,9 +321,9 @@ def _test_b0_robustness(
             b0_true = rec.b0_true
             b0_pert = b0_true * (1.0 + eps)
             cal_t = calibrate(model, rec.a_true, rec.b_true, b0_true, init_window=16)
-            sol_t = correct(rec.a_true, rec.b_true, cal_t, b0_true)
+            sol_t = correct(rec.a_true, rec.b_true, cal_t, b0_true, n_quad=n_quad)
             cal_p = calibrate(model, rec.a_true, rec.b_true, b0_pert, init_window=16)
-            sol_p = correct(rec.a_true, rec.b_true, cal_p, b0_pert)
+            sol_p = correct(rec.a_true, rec.b_true, cal_p, b0_pert, n_quad=n_quad)
             ok = sol_t.valid & sol_p.valid
             if np.any(ok):
                 rel_shift = np.linalg.norm(sol_p.position[ok] - sol_t.position[ok], axis=-1) / np.maximum(
@@ -266,10 +344,12 @@ def run_eval_phase1(
     models_dir: Path,
     *,
     seed: int = 20260401,
-    n_quad: int = 48,
+    n_quad: int = 16,
+    n_workers: int = 0,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     cache = TrajectoryCache.load(cache_dir)
+    workers = available_cpu_count() if n_workers == 0 else max(1, int(n_workers))
 
     splits_out: dict[str, Any] = {}
     all_criteria: dict[str, bool] = {}
@@ -280,12 +360,12 @@ def run_eval_phase1(
             raise FileNotFoundError(
                 f"Не найден чекпоинт {ckpt_path}. Сначала запустите scripts/train_calibrator.py"
             )
-        model, meta = load_calibrator_checkpoint(ckpt_path, device="cpu")
+        model, _ = load_calibrator_checkpoint(ckpt_path, device="cpu")
         splits = split_beacons(cache.beacons, sm, seed=seed)  # type: ignore[arg-type]
         val_records = cache.subset(splits["val"])
         test_records = cache.subset(splits["test"])
 
-        # Настройка каузального EKF на val-сплите при sigma = 1 нТл
+        print(f"\n=== Сплит {sm}: val={len(val_records)} траект., test={len(test_records)} траект. ===", flush=True)
         rng_val = np.random.default_rng(seed + 303)
         val_ekf_items = []
         for rec in val_records:
@@ -296,17 +376,19 @@ def run_eval_phase1(
             dip_ok = dip.valid & np.all(np.isfinite(dip.points), axis=-1) & np.all(dip.points >= -1e-9, axis=-1)
             val_ekf_items.append((dip.points, dip_ok, rec.r_true))
         ekf_cfg = tune_cv_ekf_on_val(val_ekf_items)
+        print(f"  [EKF tuned on val] q_accel={ekf_cfg.q_accel:.1e}, r_meas={ekf_cfg.r_meas:.1e}", flush=True)
 
         res_clean = _evaluate_split_noise_mode(
-            model, test_records, ekf_cfg, NoiseAugmentConfig.eval_noiseless(), seed=seed + 11, n_quad=n_quad
+            ckpt_path, model, test_records, ekf_cfg, NoiseAugmentConfig.eval_noiseless(),
+            seed=seed + 11, n_quad=n_quad, n_workers=workers, label=f"{sm} | sigma=0",
         )
         res_noisy = _evaluate_split_noise_mode(
-            model, test_records, ekf_cfg, NoiseAugmentConfig.eval_noisy_1nT(), seed=seed + 22, n_quad=n_quad
+            ckpt_path, model, test_records, ekf_cfg, NoiseAugmentConfig.eval_noisy_1nT(),
+            seed=seed + 22, n_quad=n_quad, n_workers=workers, label=f"{sm} | sigma=1nT",
         )
-        cov_test = _test_pipeline_scale_covariance(model, test_records)
-        b0_test = _test_b0_robustness(model, test_records)
+        cov_test = _test_pipeline_scale_covariance(model, test_records, n_quad=n_quad)
+        b0_test = _test_b0_robustness(model, test_records, n_quad=n_quad)
 
-        # Проверка 5 критериев для данного сплита
         c1_gain_off = res_clean["near_1p05_3p0"]["dipole"]["rms_mm"] / max(
             res_clean["near_1p05_3p0"]["ml_offline"]["rms_mm"], EPS
         )
@@ -322,7 +404,6 @@ def run_eval_phase1(
             and c1_far_ratio <= 1.05
         )
 
-        # Критерий 2: шум 1 нТл
         n_near_ml = res_noisy["near_1p05_3p0"]["ml_offline"]["rms_mm"]
         n_near_dip = res_noisy["near_1p05_3p0"]["dipole"]["rms_mm"]
         n_near_ekf = res_noisy["near_1p05_3p0"]["ekf"]["rms_mm"]
@@ -340,7 +421,6 @@ def run_eval_phase1(
             and n_far_ratio <= 1.05
         )
 
-        # Критерий 3: «не вреди» на far_only и near_axis
         dnh_far = res_clean["do_no_harm"]["far_only"]["ratio_offline_vs_dip"]
         dnh_axis = res_clean["do_no_harm"]["near_axis"]["ratio_offline_vs_dip"]
         crit3 = bool(dnh_far <= 1.02 and dnh_axis <= 1.02)
@@ -378,6 +458,8 @@ def run_eval_phase1(
     return {
         "meta": {
             "seed": seed,
+            "n_quad": n_quad,
+            "workers_used": workers,
             "elapsed_seconds": float(time.perf_counter() - t0),
             "overall_decision": "PASS" if all(all_criteria.values()) else "FAIL",
         },
@@ -392,7 +474,8 @@ def render_markdown_report(data: dict[str, Any]) -> str:
     lines.append("")
     lines.append(
         f"- **Итоговый вердикт приёмки Фазы 1:** **{m['overall_decision']}** | "
-        f"**Seed:** `{m['seed']}` | **Время оценки:** `{m['elapsed_seconds']:.1f} с`"
+        f"**Seed:** `{m['seed']}` | **Workers:** `{m['workers_used']}` | "
+        f"**n_quad:** `{m['n_quad']}` | **Время оценки:** `{m['elapsed_seconds']:.1f} с`"
     )
     lines.append("")
 
@@ -448,7 +531,8 @@ def main() -> None:
     parser.add_argument("--cache-dir", type=Path, default=REPO_ROOT / "artifacts_phase1" / "cache")
     parser.add_argument("--models-dir", type=Path, default=REPO_ROOT / "artifacts_phase1" / "models")
     parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "reports" / "phase1")
-    parser.add_argument("--n-quad", type=int, default=48)
+    parser.add_argument("--n-quad", type=int, default=16)
+    parser.add_argument("--workers", type=int, default=0, help="0 = все доступные CPU, 1 = последовательно")
     args = parser.parse_args()
 
     try:
@@ -458,7 +542,9 @@ def main() -> None:
             "PyTorch не установлен. Установите CPU-версию (`uv pip install torch` или `uv sync --extra ml`) и повторите запуск."
         ) from exc
 
-    result = run_eval_phase1(args.cache_dir, args.models_dir, seed=args.seed, n_quad=args.n_quad)
+    result = run_eval_phase1(
+        args.cache_dir, args.models_dir, seed=args.seed, n_quad=args.n_quad, n_workers=args.workers
+    )
     args.out_dir.mkdir(parents=True, exist_ok=True)
     json_path = args.out_dir / "phase1_report.json"
     md_path = args.out_dir / "phase1_report.md"
@@ -467,7 +553,7 @@ def main() -> None:
     md_text = render_markdown_report(result)
     md_path.write_text(md_text, encoding="utf-8")
 
-    print(md_text)
+    print("\n" + md_text)
     print(f"\nSaved JSON: {json_path.resolve()}")
     print(f"Saved Markdown: {md_path.resolve()}")
 

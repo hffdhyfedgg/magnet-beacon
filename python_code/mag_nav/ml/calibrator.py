@@ -212,6 +212,7 @@ class CalibratorState:
         self.r_floor = float(r_floor)
         self._a_hist: list[NDArray[np.float64]] = []
         self._b_hist: list[NDArray[np.float64]] = []
+        self._feat_hist: list[NDArray[np.float64]] = []
         self._r_eff_init: list[float] = []
         self._frozen_r0: float | None = None
         self._last_result: CalibrationResult | None = None
@@ -228,6 +229,7 @@ class CalibratorState:
         """Полный сброс состояния при смене маяка."""
         self._a_hist.clear()
         self._b_hist.clear()
+        self._feat_hist.clear()
         self._r_eff_init.clear()
         self._frozen_r0 = None
         self._last_result = None
@@ -248,20 +250,36 @@ class CalibratorState:
                 if self._r_eff_init
                 else self.r_floor
             )
+            a_seq = np.asarray(self._a_hist, dtype=np.float64)
+            b_seq = np.asarray(self._b_hist, dtype=np.float64)
+            feats = extract_frame_features(a_seq, b_seq, self.b0, cur_r0)
             if len(self._a_hist) >= self.init_window:
                 self._frozen_r0 = cur_r0
+                self._feat_hist = [feats[i] for i in range(feats.shape[0])]
         else:
             cur_r0 = self._frozen_r0
+            feat_t = extract_frame_features(a_vec, b_vec, self.b0, cur_r0)
+            self._feat_hist.append(feat_t)
+            feats = np.asarray(self._feat_hist, dtype=np.float64)
 
-        a_seq = np.asarray(self._a_hist, dtype=np.float64)
-        b_seq = np.asarray(self._b_hist, dtype=np.float64)
-        res = calibrate(
-            self.model,
-            a_seq,
-            b_seq,
-            self.b0,
-            init_window=self.init_window,
-            r0_override=cur_r0,
+        mu_p1, mu_dp2, var_p1, var_dp2 = self.model.predict_moments_np(feats)
+        p1_eff, dp2_eff, r_hat, l_hat, g1, g2, conf = apply_uncertainty_gate(
+            mu_p1, mu_dp2, var_p1, var_dp2, self.model.prior_var_np, cur_r0
+        )
+        res = CalibrationResult(
+            p1=p1_eff,
+            dp2=dp2_eff,
+            std_p1=float(np.sqrt(max(var_p1, 0.0))),
+            std_dp2=float(np.sqrt(max(var_dp2, 0.0))),
+            r0=cur_r0,
+            R_hat=r_hat,
+            L_hat=l_hat,
+            conf=conf,
+            p1_raw=float(mu_p1),
+            dp2_raw=float(mu_dp2),
+            gate_p1=g1,
+            gate_dp2=g2,
+            n_frames=int(len(self._a_hist)),
         )
         self._last_result = res
         return res
