@@ -49,7 +49,7 @@ details: |
 
 * **`status: ESCALATE`** — остановка проектирования и вынос решения человеку:
 * `to: human`;
-* `basis`: `SPEC` (противоречие внутри ТЗ) или причина конфликта (`AXIS`, `ERGONOMICS`, `DOCTRINE`).
+* `basis`: `SPEC` (противоречие внутри ТЗ) или причина конфликта (`AXIS`, `ERGONOMICS`, `DOCTRINE`, `TECHNICAL`).
 
 
 

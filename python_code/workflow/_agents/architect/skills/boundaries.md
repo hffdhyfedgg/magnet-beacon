@@ -39,6 +39,7 @@
 
 - Добавь новую запись для `package=target.module` или обнови существующую (дубли `package` запрещены Доктриной; `package` обязан находиться внутри `PROJECT_ROOT = "mag_nav"`).
 - Перенеси флаги из `SPEC.md`: `pure=doctrine.pure`, `require_base_error=doctrine.require_base_error`.
+- Перенеси белый список зависимостей из `SPEC.md`: `allowed_project_imports=tuple(dependencies.allowed_project)` и `allowed_external_imports=tuple(dependencies.allowed_external)`. Поля обязательные: пустой кортеж `()` означает «ноль зависимостей», а `None` допустим только для старых подсистем без `SPEC.md` (нельзя оставлять заполненной только одну половину).
 - Заполни `forbidden_type_prefixes` из `dependencies.forbidden_public_types` (префиксы `__module__` по границам точек, например `("sympy",)`).
 - Заполни `forbid_imports` glob-шаблонами `pytest-archon` (где `*` перекрывает точки), изолируя модуль от вышележащих и посторонних слоёв проекта и запрещённых внешних библиотек, не входящих в `dependencies.allowed_project` / `dependencies.allowed_external` (например, для чистого ядра: `"mag_nav.ml*"`, `"mag_nav.sim*"`, `"matplotlib*"`, `"catboost*"` и неразрешённые соседние подпакеты `mag_nav.*`).
 - Задай `allowed_type_prefixes` белым списком (`CORE_VOCABULARY + (target.module, ...)`) для модулей «узкой талии» или когда контракт должен гарантировать строго замкнутый словарь границы. Если `allowed_type_prefixes` задан, включи туда `target.module` и модули из `dependencies.allowed_project`, чьи типы законно участвуют в публичных аннотациях.
@@ -47,7 +48,7 @@
 
 ### Шаг 4. Точечные свободы в `target.arch_test_file` (уровень конкретных операций)
 
-Пиши `target.arch_test_file` **только** для свобод конкретных функций/методов, которые нельзя выразить на уровне всего модуля в `policies.py`. Не дублируй 8 автоматических правил из `test_doctrine.py`.
+Пиши `target.arch_test_file` **только** для свобод конкретных функций/методов, которые нельзя выразить на уровне всего модуля в `policies.py`. Не дублируй автоматические правила из `test_doctrine.py`.
 
 Пройди по публичным операциям, вытекающим из `target.usage_file` и `SPEC.md`, и для каждой оси `A1..An` реши, какой из трёх паттернов левой границы нужен:
 
@@ -68,46 +69,12 @@
 - словарь границы (`forbidden_type_prefixes`, `allowed_type_prefixes`) и разрешённые зависимости из `SPEC.md`;
 - привязка публичных операций и доменных ошибок к пунктам `R1..Rn` и `pinned_api`.
 
-## Справочник использования `architecture/`
+## Инструментарий `architecture/`
 
-### Реестр `architecture/policies.py`
-
-- `PROJECT_ROOT = "mag_nav"` — корень сканирования графа импортов.
-- `CORE_VOCABULARY = ("builtins", "typing", "collections.abc", "numpy", "jaxtyping")` — базовый словарь чистого ядра.
-- Поля `SubsystemPolicy` (`@dataclass(frozen=True)`):
-  - `package: str` — импортируемое имя модуля/пакета (одиночный `.py`-файл равноправен пакету);
-  - `pure: bool = False` — включает Правило 8 (`@deal.pure` на каждой публичной функции верхнего уровня);
-  - `require_base_error: bool = False` — включает Правило 7 (единый корень `*Error` в `__all__`);
-  - `forbid_imports: tuple[str, ...] = ()` — glob-шаблоны `pytest-archon`, где `*` перекрывает точки (`"mag_nav.ml*"` запрещает весь подпакет);
-  - `forbidden_type_prefixes: tuple[str, ...] = ()` — чёрный список префиксов `__module__` по границам точек (`"sympy"` ловит `sympy.core.expr`, но не `sympytools`);
-  - `allowed_type_prefixes: tuple[str, ...] = ()` — белый список префиксов `__module__`; пустой кортеж означает «не задан».
-
-### Что уже проверяет `architecture/test_doctrine.py` автоматически (не дублировать в `subsystems/`)
-
-Для каждой записи в `POLICIES` автоматически выполняются 8 правил (плюс проверка целостности самого реестра `POLICIES`):
-1. Явный непустой `__all__` без `_`-имён; все объявленные имена существуют в модуле.
-2. Запечатывание: никто вне подсистемы не импортирует `package._*` и `package.*._*`.
-3. Изоляция слоёв по `forbid_imports`.
-4. Чистота словаря границы: рекурсивный обход классов, алиасов типов (`UnionType`, `Annotated`, `NewType`, `TypeAliasType`, `GenericAlias`), полей, методов, сигнатур, констант и `array_type` у `jaxtyping` — запрет приватных `_`-модулей внутри `mag_nav`, `forbidden_type_prefixes` и типов вне `allowed_type_prefixes`.
-5. Открытые типизированные сигнатуры для **всех** публичных функций и открытых методов классов/`Protocol` (`classmethod`, `staticmethod`, `property`, `__call__`): аннотированы все параметры (кроме `self`/`cls`) и возврат, запрещены `*args`/`**kwargs`, все параметры с дефолтами — только `KEYWORD_ONLY` (после `*`).
-6. Все публичные `@dataclass` обязаны быть `frozen=True`.
-7. При `require_base_error=True` — ровно один корневой класс исключения в `__all__`, от которого наследуются все остальные публичные исключения модуля.
-8. При `pure=True` — на каждой публичной функции верхнего уровня стоит `@deal.pure` (или `@deal.has()`).
-
-### Функции `architecture/_helpers.py`
-
-**Точечные проверки левой границы (основной инструментарий для `target.arch_test_file`):**
-- `assert_returns_protocol(fn: object) -> None` — проверяет, что возврат `fn` (после снятия `Annotated` и `get_origin` для дженерик-протоколов) является `typing.Protocol`.
-- `assert_return_not_subtype(fn: object, forbidden: Sequence[type]) -> None` — проверяет, что возврат `fn` (после снятия `Annotated`) не является подклассом ни одного абстрактного класса из `forbidden` (например, `(Sequence,)` из `collections.abc`; `Protocol` в `forbidden` передавать нельзя).
-- `assert_param_is_abstract(fn: object, param_name: str) -> None` — проверяет, что параметр `param_name` присутствует в сигнатуре `fn` и аннотирован `Protocol`, абстрактным классом с нереализованными методами (`inspect.isabstract`) или интерфейсом `collections.abc`.
-
-**Функции Доктрины (уже вызываются в `test_doctrine.py`, в `subsystems/` не повторять):**
-- `iter_public_objects(package: str)`, `iter_public_functions(package: str)`, `iter_public_operations(package: str)`;
-- `assert_sealed(package: str, root: str)`;
-- `assert_forbidden_imports(package: str, forbidden: Sequence[str], root: str)`;
-- `assert_boundary_types(package: str, forbidden_prefixes: Sequence[str] = (), allowed_prefixes: Sequence[str] = ())`;
-- `assert_open_typed_signature(name: str, fn: object)`;
-- `assert_has_deal_purity(name: str, fn: object)`.
+Актуальный состав полей `SubsystemPolicy`, полный перечень автоматических правил Доктрины и точные сигнатуры функций-хелперов не дублируются в этом промпте — сверяйся напрямую с переданными на вход файлами:
+- `architecture/policies.py` — поля `SubsystemPolicy`, константы `PROJECT_ROOT` и `CORE_VOCABULARY`, полярность пустых значений (`()` vs `None`);
+- `architecture/test_doctrine.py` — правила, которые уже выполняются автоматически для каждой записи в `POLICIES` (в `target.arch_test_file` их не дублировать);
+- `architecture/_helpers.py` — точечные проверки левой границы (`assert_returns_protocol`, `assert_return_not_subtype`, `assert_param_is_abstract`) и правила их вызова.
 
 ## Выход
 

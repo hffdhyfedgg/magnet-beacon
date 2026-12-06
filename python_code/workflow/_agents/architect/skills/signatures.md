@@ -66,6 +66,7 @@
   - все публичные `@dataclass` имеют `frozen=True`;
   - единый корень `*Error` (при `require_base_error: true`);
   - `@deal.pure` на каждой публичной функции верхнего уровня (при `pure: true`);
+  - все импорты укладываются в белый список `allowed_project_imports` / `allowed_external_imports` из `policies.py` (стандартная библиотека разрешена всегда);
   - соблюдены все точечные проверки из `target.arch_test_file`.
 - **Чистота (`ruff`):** нет `print`, `open`, глобального `random` и глобального `np.random.<func>`.
 

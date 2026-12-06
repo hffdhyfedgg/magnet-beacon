@@ -11,7 +11,8 @@
    сигнатуры, чистота, ошибки, неизменяемость объектов-переносчиков);
 2. если у конкретных операций есть локальные свободы — дописать 10–20 строк
    в ``architecture/subsystems/test_<name>.py``;
-3. объяснить оси будущих изменений в ``architecture/CONTRACT_<name>.md``.
+3. причины локальных свобод фиксировать прямо в комментариях ``policies.py``
+   и docstrings тестов ``architecture/subsystems/test_<name>.py``.
 
 Разница механизмов, о которой легко забыть:
 
@@ -38,7 +39,7 @@ CORE_VOCABULARY = ("builtins", "typing", "collections.abc", "numpy", "jaxtyping"
 """
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class SubsystemPolicy:
     """Правила одной подсистемы, применяемые ко всей её публичной границе.
 
@@ -62,18 +63,19 @@ class SubsystemPolicy:
 
     Осторожно с полярностью пустого значения: у ``allowed_type_prefixes`` пустой кортеж
     означает «словарь не задан», а у двух списков зависимостей — «ноль зависимостей»,
-    как и написано в SPEC.md. «Не задано» у зависимостей выражается через ``None``;
-    оба поля заполняются вместе (половина списка — ошибка правила 9).
+    как и написано в SPEC.md. Дефолта у списков зависимостей намеренно нет: для новой
+    подсистемы их нельзя забыть, а ``None`` проставляется явно только у старых подсистем
+    без SPEC.md (половина списка — ошибка правила 9).
     """
 
     package: str
+    allowed_project_imports: tuple[str, ...] | None
+    allowed_external_imports: tuple[str, ...] | None
     pure: bool = False
     require_base_error: bool = False
     forbid_imports: tuple[str, ...] = ()
     forbidden_type_prefixes: tuple[str, ...] = ()
     allowed_type_prefixes: tuple[str, ...] = ()
-    allowed_project_imports: tuple[str, ...] | None = None
-    allowed_external_imports: tuple[str, ...] | None = None
 
 
 POLICIES: tuple[SubsystemPolicy, ...] = (
@@ -92,6 +94,9 @@ POLICIES: tuple[SubsystemPolicy, ...] = (
             "mag_nav.ml*",
             "mag_nav.sim*",
         ),
+        # Подсистема без SPEC.md: правило 9 явно отключено.
+        allowed_project_imports=None,
+        allowed_external_imports=None,
     ),
     # Символьные гармоники. Ось изменений — способ вычисления: завтра SymPy может
     # быть заменён на численный бэкенд, поэтому его типы не имеют права утечь наружу.
@@ -111,5 +116,8 @@ POLICIES: tuple[SubsystemPolicy, ...] = (
     SubsystemPolicy(
         package="mag_nav.source",
         forbid_imports=("mag_nav.ml*", "mag_nav.sim*"),
+        # Подсистема без SPEC.md: правило 9 явно отключено.
+        allowed_project_imports=None,
+        allowed_external_imports=None,
     ),
 )
