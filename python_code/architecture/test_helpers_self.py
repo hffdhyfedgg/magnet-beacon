@@ -518,6 +518,32 @@ def test_package_internal_relative_imports_are_not_dependencies(
     )
 
 
+def test_nested_package_internal_and_parent_relative_imports(
+    source_tree: Callable[[dict[str, str]], None],
+) -> None:
+    """У вложенного пакета (a.b.c) имя модуля сохраняет префикс a.b при обходе."""
+    source_tree(
+        {
+            "wl_nest/__init__.py": "",
+            "wl_nest/convention.py": "SYSTEM = 'right_handed'\n",
+            "wl_nest/symbolic/__init__.py": "",
+            "wl_nest/symbolic/harmonics/__init__.py": "from .core import Thing\n",
+            "wl_nest/symbolic/harmonics/core.py": (
+                "from ._backend import Impl\n"
+                "from ...convention import SYSTEM\n"
+                "Thing = (Impl, SYSTEM)\n"
+            ),
+            "wl_nest/symbolic/harmonics/_backend.py": "Impl = object\n",
+        }
+    )
+    assert_allowed_imports(
+        "wl_nest.symbolic.harmonics",
+        allowed_project=("wl_nest.convention",),
+        allowed_external=(),
+        root="wl_nest",
+    )
+
+
 def test_package_subsystem_is_scanned_recursively(
     source_tree: Callable[[dict[str, str]], None],
 ) -> None:

@@ -22,6 +22,7 @@ import dataclasses
 import pytest
 
 from architecture._helpers import (
+    assert_allowed_imports,
     assert_boundary_types,
     assert_forbidden_imports,
     assert_has_deal_purity,
@@ -183,3 +184,23 @@ def test_doctrine_pure_core_is_marked(policy: SubsystemPolicy) -> None:
         return
     for name, fn in iter_public_functions(policy.package):
         assert_has_deal_purity(name, fn)
+
+
+@for_each_subsystem
+def test_doctrine_dependencies_are_whitelisted(policy: SubsystemPolicy) -> None:
+    """Правило 9. Белый список зависимостей из ``SPEC.md`` (пара к правилу 3).
+
+    Правило 3 говорит «эти слои нельзя», это — «можно только это»: белый список ловит
+    и заранее не названные библиотеки. Списки заполняются вместе и переносятся
+    из блока ``dependencies`` неизменяемого SPEC.md; ``None`` в обоих полях означает,
+    что у подсистемы нет SPEC.md, и правило не применяется.
+
+    Номер 9, а не 3-bis: нумерация правил уже цитируется в переписке и приёмке,
+    перенумеровывать существующие восемь дороже, чем дописать девятую.
+    """
+    assert_allowed_imports(
+        policy.package,
+        allowed_project=policy.allowed_project_imports,
+        allowed_external=policy.allowed_external_imports,
+        root=PROJECT_ROOT,
+    )

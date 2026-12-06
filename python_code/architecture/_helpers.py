@@ -389,9 +389,10 @@ def _iter_source_files(package: str) -> Iterator[tuple[str, Path, bool]]:
     for location in locations:
         directory = Path(location)
         for path in sorted(directory.rglob("*.py")):
-            parts = path.relative_to(directory.parent).with_suffix("").parts
-            is_package = parts[-1] == "__init__"
-            yield ".".join(parts[:-1] if is_package else parts), path, is_package
+            rel_parts = path.relative_to(directory).with_suffix("").parts
+            is_package = rel_parts[-1] == "__init__"
+            sub_parts = rel_parts[:-1] if is_package else rel_parts
+            yield ".".join((package, *sub_parts)), path, is_package
 
 
 def _parse_source(path: Path) -> ast.Module:

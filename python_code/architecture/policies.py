@@ -18,7 +18,10 @@
 * ``forbid_imports`` — glob-шаблоны pytest-archon, ``*`` перекрывает точки:
   ``"mag_nav.ml*"`` запрещает весь подпакет;
 * ``forbidden_type_prefixes`` / ``allowed_type_prefixes`` — префиксы имён модулей
-  по границам точек: ``"sympy"`` ловит ``sympy.core.expr``, но не ``sympytools``.
+  по границам точек: ``"sympy"`` ловит ``sympy.core.expr``, но не ``sympytools``;
+* ``allowed_project_imports`` / ``allowed_external_imports`` — префиксы имён модулей
+  по границам точек, но с обратной полярностью пустого значения: ``()`` — «ноль
+  зависимостей» (как в SPEC.md), ``None`` — «не объявлено, правило 9 не применяется».
 """
 
 from dataclasses import dataclass
@@ -48,9 +51,19 @@ class SubsystemPolicy:
         forbidden_type_prefixes: чёрный список бэкендов в публичных аннотациях.
         allowed_type_prefixes: белый список словаря границы; пустой — «не задан»,
             работает только чёрный список и запрет приватных модулей.
+        allowed_project_imports: белый список проектных модулей — перенос
+            ``dependencies.allowed_project`` из SPEC.md. Префиксы по границам точек.
+        allowed_external_imports: белый список сторонних библиотек — перенос
+            ``dependencies.allowed_external`` из SPEC.md. Стандартная библиотека
+            разрешена всегда и в список не входит.
 
     Чёрный список удобен на старте («не пускать sympy»), белый — для узкой талии
     («только эти термины и ничего больше»). Их можно задавать одновременно.
+
+    Осторожно с полярностью пустого значения: у ``allowed_type_prefixes`` пустой кортеж
+    означает «словарь не задан», а у двух списков зависимостей — «ноль зависимостей»,
+    как и написано в SPEC.md. «Не задано» у зависимостей выражается через ``None``;
+    оба поля заполняются вместе (половина списка — ошибка правила 9).
     """
 
     package: str
@@ -59,6 +72,8 @@ class SubsystemPolicy:
     forbid_imports: tuple[str, ...] = ()
     forbidden_type_prefixes: tuple[str, ...] = ()
     allowed_type_prefixes: tuple[str, ...] = ()
+    allowed_project_imports: tuple[str, ...] | None = None
+    allowed_external_imports: tuple[str, ...] | None = None
 
 
 POLICIES: tuple[SubsystemPolicy, ...] = (
@@ -86,6 +101,10 @@ POLICIES: tuple[SubsystemPolicy, ...] = (
         require_base_error=True,
         forbid_imports=("mag_nav.ml*", "mag_nav.sim*", "matplotlib*", "catboost*"),
         forbidden_type_prefixes=("sympy",),
+        # dependencies из workflow/001_harmonics/SPEC.md. Белый список сильнее чёрного
+        # выше; чёрный оставлен как явный, читаемый запрет слоёв.
+        allowed_project_imports=("mag_nav.convention",),
+        allowed_external_imports=("numpy", "jaxtyping", "deal", "sympy"),
     ),
     # Источники поля: слой данных. Не знает про обучение и симуляцию; словарь границы
     # пока держим чёрным списком — белый введём, когда словарь устоится.
