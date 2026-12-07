@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Фаза 1 (Задача 5): полная приёмка калибратора CrossedSolenoids против Dipole, Causal EKF и Oracle LM.
 
-Сравнивает 4 системы на отложенных маяках (сплиты ``by_beacon`` и ``by_geometry_extrap``):
-1. Pure Dipole (``solve_position``)
-2. Causal Constant-Velocity EKF поверх ``r_dip(t)`` (настроенный на val-сплите)
-3. ML Calibrator + LM Decoder (offline ``calibrate`` и каузальный online ``CalibratorState.update``)
-4. Oracle LM (точные R, L)
-
-Поддерживает многопоточный/многопроцессный расчёт по траекториям (``--workers 0`` = все CPU),
-warm-start по кадрам траектории и вывод прогресса в реальном времени.
+Выводит полный читаемый отчёт в консоль и сохраняет ``phase1_report.md`` и ``phase1_report.json``:
+- сводка всех 5 критериев приёмки Фазы 1 по сплитам ``by_beacon`` и ``by_geometry_extrap``;
+- таблицы RMS, p95 и ``valid_rate`` по бинам ``rho`` для ``sigma = 0`` и ``sigma = 1 нТл``;
+- диагностика худших кадров ``ML Online`` в ``[2.0, 3.0)`` (причина скачков);
+- разбивка точности энкодера ``(p1, dp2, R_hat, L_hat)`` и калибровки неопределённости
+  (``std_hat``, 2-sigma coverage, гейты ``g_p1, g_dp2``, ``conf``) по 5 режимам траекторий;
+- профилирование: время одного каузального шага ``CalibratorState.update + correct`` (мс/кадр)
+  и время обучения из метаданных чекпоинтов.
 """
 
 from __future__ import annotations
@@ -38,13 +38,18 @@ from mag_nav.ml.calibrator import (
 from mag_nav.ml.config import available_cpu_count
 from mag_nav.ml.ekf_baseline import CVEKFConfig, run_causal_cv_ekf, tune_cv_ekf_on_val
 from mag_nav.ml.trajectory_dataset import (
+    TRAJECTORY_REGIMES,
     NoiseAugmentConfig,
     TrajectoryCache,
     TrajectoryRecord,
     augment_trajectory,
     split_beacons,
 )
-from mag_nav.navigation.parametric_decoder import crossed_solenoids_ab, solve_position_parametric
+from mag_nav.navigation.parametric_decoder import (
+    crossed_solenoids_ab,
+    rl_to_canonical,
+    solve_position_parametric,
+)
 from mag_nav.navigation.position import solve_position
 
 RHO_BINS: list[tuple[float, float]] = [
@@ -63,7 +68,6 @@ RHO_BIN_LABELS: list[str] = [
 ]
 EPS: float = 1e-30
 
-# Кэш модели внутри worker-процесса (инициализируется 1 раз на процесс)
 _WORKER_MODEL: Any = None
 
 
@@ -94,7 +98,7 @@ def _eval_single_trajectory(
     task: tuple[TrajectoryRecord, CVEKFConfig, NoiseAugmentConfig, int, int],
     model: Any | None = None,
 ) -> dict[str, Any]:
-    """Оценить все 4 системы на одной траектории (warm-start по соседним кадрам)."""
+    """Оценить все 4 системы на одной траектории и собрать диагностику энкодера."""
     rec, ekf_cfg, noise_cfg, traj_seed, n_quad = task
     mdl = _WORKER_MODEL if model is None else model
     rng = np.random.default_rng(traj_seed)
@@ -113,8 +117,11 @@ def _eval_single_trajectory(
     ekf_ok = np.all(np.isfinite(ekf_pos), axis=-1)
     ekf_e = np.where(ekf_ok, np.linalg.norm(ekf_pos - rec.r_true, axis=-1), np.nan)
 
-    # 3a. ML Offline (с warm-start по кадрам)
+    # 3a. ML Offline
     cal_off = calibrate(mdl, a_m, b_m, b0_used, init_window=16)
+    alpha = (b0_used / rec.b0_true) ** (1.0 / 3.0)
+    p1_true, dp2_true = rl_to_canonical((rec.radius * alpha) / cal_off.r0, (rec.length * alpha) / cal_off.r0)
+
     off_pos = np.full((t_len, 3), np.nan, dtype=np.float64)
     off_val = np.zeros(t_len, dtype=np.bool_)
     if cal_off.R_hat == 0.0 and cal_off.L_hat == 0.0 and np.all(dip_ok):
@@ -130,13 +137,19 @@ def _eval_single_trajectory(
                 prev_p = st.position
     off_e = np.where(off_val, np.linalg.norm(off_pos - rec.r_true, axis=-1), np.nan)
 
-    # 3b. ML Causal Online (O(T) кэш признаков в CalibratorState + warm-start)
+    # 3b. ML Causal Online
     state = CalibratorState(mdl, b0_used, init_window=16)
     on_pos = np.full((t_len, 3), np.nan, dtype=np.float64)
     on_val = np.zeros(t_len, dtype=np.bool_)
+    on_r_hat = np.zeros(t_len, dtype=np.float64)
+    on_l_hat = np.zeros(t_len, dtype=np.float64)
+    on_conf = np.zeros(t_len, dtype=np.float64)
     prev_p = None
     for t in range(t_len):
         cal_t = state.update(a_m[t], b_m[t])
+        on_r_hat[t] = cal_t.R_hat
+        on_l_hat[t] = cal_t.L_hat
+        on_conf[t] = cal_t.conf
         sol_t = correct(a_m[t], b_m[t], cal_t, b0_used, r_init=prev_p, n_quad=n_quad)
         on_pos[t] = sol_t.position
         on_val[t] = bool(sol_t.valid)
@@ -144,7 +157,29 @@ def _eval_single_trajectory(
             prev_p = sol_t.position
     on_e = np.where(on_val, np.linalg.norm(on_pos - rec.r_true, axis=-1), np.nan)
 
-    # 4. Oracle LM (с warm-start по кадрам)
+    # Диагностика худшего кадра ML Online в [2.0, 3.0) на этой траектории
+    worst_2_3: dict[str, Any] | None = None
+    m23 = (rho_t >= 2.0) & (rho_t < 3.0) & on_val & np.isfinite(on_e)
+    if np.any(m23):
+        idx23 = np.flatnonzero(m23)
+        j = int(idx23[int(np.argmax(on_e[idx23]))])
+        worst_2_3 = {
+            "beacon_id": rec.beacon_id,
+            "traj_id": rec.traj_id,
+            "aspect": float(rec.aspect),
+            "regime": rec.regime,
+            "t": j,
+            "T": t_len,
+            "rho": float(rho_t[j]),
+            "err_online_mm": float(on_e[j] * 1e3),
+            "err_offline_mm": float(off_e[j] * 1e3) if np.isfinite(off_e[j]) else float("nan"),
+            "err_dip_mm": float(dip_e[j] * 1e3) if np.isfinite(dip_e[j]) else float("nan"),
+            "conf_t": float(on_conf[j]),
+            "R_ratio": float(on_r_hat[j] / max(rec.radius, EPS)),
+            "L_ratio": float(on_l_hat[j] / max(rec.length, EPS)),
+        }
+
+    # 4. Oracle LM
     or_pos = np.full((t_len, 3), np.nan, dtype=np.float64)
     or_val = np.zeros(t_len, dtype=np.bool_)
     prev_p = None
@@ -163,7 +198,23 @@ def _eval_single_trajectory(
         "rho": rho_t,
         "regime": rec.regime,
         "s": rec.s,
-        "conf": cal_off.conf,
+        "worst_online_2_3": worst_2_3,
+        "encoder_diag": {
+            "regime": rec.regime,
+            "p1_true": float(p1_true),
+            "dp2_true": float(dp2_true),
+            "p1_raw": float(cal_off.p1_raw),
+            "dp2_raw": float(cal_off.dp2_raw),
+            "p1_eff": float(cal_off.p1),
+            "dp2_eff": float(cal_off.dp2),
+            "std_p1": float(cal_off.std_p1),
+            "std_dp2": float(cal_off.std_dp2),
+            "gate_p1": float(cal_off.gate_p1),
+            "gate_dp2": float(cal_off.gate_dp2),
+            "conf": float(cal_off.conf),
+            "rel_err_R": float(abs(cal_off.R_hat - rec.radius) / max(rec.radius, EPS)),
+            "rel_err_L": float(abs(cal_off.L_hat - rec.length) / max(rec.length, EPS)),
+        },
         "errs": {
             "dipole": dip_e,
             "ekf": ekf_e,
@@ -181,6 +232,39 @@ def _eval_single_trajectory(
     }
 
 
+def _aggregate_encoder_by_regime(diags: list[dict[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for reg in TRAJECTORY_REGIMES:
+        sub = [d for d in diags if d["regime"] == reg]
+        if not sub:
+            continue
+        e_p1_raw = np.array([d["p1_raw"] - d["p1_true"] for d in sub], dtype=np.float64)
+        e_dp2_raw = np.array([d["dp2_raw"] - d["dp2_true"] for d in sub], dtype=np.float64)
+        e_p1_eff = np.array([d["p1_eff"] - d["p1_true"] for d in sub], dtype=np.float64)
+        e_dp2_eff = np.array([d["dp2_eff"] - d["dp2_true"] for d in sub], dtype=np.float64)
+        std_p1 = np.array([d["std_p1"] for d in sub], dtype=np.float64)
+        std_dp2 = np.array([d["std_dp2"] for d in sub], dtype=np.float64)
+        cov_p1_2s = float(np.mean(np.abs(e_p1_raw) <= 2.0 * np.maximum(std_p1, EPS)))
+        cov_dp2_2s = float(np.mean(np.abs(e_dp2_raw) <= 2.0 * np.maximum(std_dp2, EPS)))
+        out[reg] = {
+            "n_trajs": len(sub),
+            "rmse_p1_raw": float(np.sqrt(np.mean(e_p1_raw**2))),
+            "rmse_dp2_raw": float(np.sqrt(np.mean(e_dp2_raw**2))),
+            "rmse_p1_eff": float(np.sqrt(np.mean(e_p1_eff**2))),
+            "rmse_dp2_eff": float(np.sqrt(np.mean(e_dp2_eff**2))),
+            "med_rel_err_R": float(np.median([d["rel_err_R"] for d in sub])),
+            "med_rel_err_L": float(np.median([d["rel_err_L"] for d in sub])),
+            "mean_std_p1": float(np.mean(std_p1)),
+            "mean_std_dp2": float(np.mean(std_dp2)),
+            "cov_2sigma_p1": cov_p1_2s,
+            "cov_2sigma_dp2": cov_dp2_2s,
+            "mean_gate_p1": float(np.mean([d["gate_p1"] for d in sub])),
+            "mean_gate_dp2": float(np.mean([d["gate_dp2"] for d in sub])),
+            "mean_conf": float(np.mean([d["conf"] for d in sub])),
+        }
+    return out
+
+
 def _evaluate_split_noise_mode(
     ckpt_path: Path,
     model: Any,
@@ -193,7 +277,6 @@ def _evaluate_split_noise_mode(
     n_workers: int,
     label: str,
 ) -> dict[str, Any]:
-    """Прогнать все 4 системы на test-траекториях (параллельно при n_workers > 1)."""
     t0 = time.perf_counter()
     child_seeds = np.random.SeedSequence(seed).spawn(len(test_records))
     tasks = [
@@ -220,9 +303,10 @@ def _evaluate_split_noise_mode(
     rhos_all = [o["rho"] for o in outputs]
     regimes_all = [np.full(len(o["rho"]), o["regime"]) for o in outputs]
     beacon_s_all = [np.full(len(o["rho"]), o["s"]) for o in outputs]
-    confs_by_regime: dict[str, list[float]] = {}
-    for o in outputs:
-        confs_by_regime.setdefault(o["regime"], []).append(float(o["conf"]))
+    enc_diags = [o["encoder_diag"] for o in outputs]
+
+    worst_list = [o["worst_online_2_3"] for o in outputs if o["worst_online_2_3"] is not None]
+    worst_list.sort(key=lambda d: d["err_online_mm"], reverse=True)
 
     rho_cat = np.concatenate(rhos_all)
     reg_cat = np.concatenate(regimes_all)
@@ -247,20 +331,64 @@ def _evaluate_split_noise_mode(
         st_d = _bin_stats(e_cat["dipole"][m_reg], v_cat["dipole"][m_reg])
         st_off = _bin_stats(e_cat["ml_offline"][m_reg], v_cat["ml_offline"][m_reg])
         st_on = _bin_stats(e_cat["ml_online"][m_reg], v_cat["ml_online"][m_reg])
+        reg_confs = [d["conf"] for d in enc_diags if d["regime"] == reg]
         do_no_harm[reg] = {
             "dipole": st_d,
             "ml_offline": st_off,
             "ml_online": st_on,
             "ratio_offline_vs_dip": st_off["rms_mm"] / max(st_d["rms_mm"], EPS),
             "ratio_online_vs_dip": st_on["rms_mm"] / max(st_d["rms_mm"], EPS),
-            "mean_conf": float(np.mean(confs_by_regime.get(reg, [0.0]))),
+            "mean_conf": float(np.mean(reg_confs)) if reg_confs else 0.0,
         }
 
     return {
         "by_bin": by_bin,
         "near_1p05_3p0": near_105_30,
         "do_no_harm": do_no_harm,
-        "mean_conf_by_regime": {k: float(np.mean(v)) for k, v in confs_by_regime.items()},
+        "encoder_by_regime": _aggregate_encoder_by_regime(enc_diags),
+        "worst_online_2_3_top5": worst_list[:5],
+    }
+
+
+def _profile_causal_step(
+    model: Any,
+    test_records: list[TrajectoryRecord],
+    *,
+    n_quad: int,
+) -> dict[str, float]:
+    """Профилирование одного каузального шага CalibratorState.update + correct (мс/кадр)."""
+    rec = next((r for r in test_records if r.regime == "rich" and r.r_true.shape[0] >= 40), test_records[0])
+    t_len = rec.r_true.shape[0]
+
+    # Warmup
+    st_w = CalibratorState(model, rec.b0_true, init_window=16)
+    c_w = st_w.update(rec.a_true[0], rec.b_true[0])
+    _ = correct(rec.a_true[0], rec.b_true[0], c_w, rec.b0_true, n_quad=n_quad)
+
+    state = CalibratorState(model, rec.b0_true, init_window=16)
+    t_upd = 0.0
+    t_cor = 0.0
+    prev_p = None
+    for t in range(t_len):
+        t0 = time.perf_counter()
+        cal_t = state.update(rec.a_true[t], rec.b_true[t])
+        t1 = time.perf_counter()
+        sol_t = correct(rec.a_true[t], rec.b_true[t], cal_t, rec.b0_true, r_init=prev_p, n_quad=n_quad)
+        t2 = time.perf_counter()
+        t_upd += t1 - t0
+        t_cor += t2 - t1
+        if bool(sol_t.valid):
+            prev_p = sol_t.position
+
+    upd_ms = t_upd / t_len * 1e3
+    cor_ms = t_cor / t_len * 1e3
+    tot_ms = upd_ms + cor_ms
+    return {
+        "n_frames_profiled": int(t_len),
+        "update_ms_per_frame": float(upd_ms),
+        "correct_ms_per_frame": float(cor_ms),
+        "total_ms_per_frame": float(tot_ms),
+        "throughput_hz": float(1000.0 / max(tot_ms, 1e-9)),
     }
 
 
@@ -270,7 +398,6 @@ def _test_pipeline_scale_covariance(
     *,
     n_quad: int,
 ) -> dict[str, Any]:
-    """Критерий 4: масштабная ковариантность всего пайплайна (Encoder + LM) для lam in {0.1, 10.0}."""
     rich_recs = [r for r in test_records if r.regime == "rich"][:4] or test_records[:4]
     max_diff = 0.0
     per_lam: dict[str, float] = {}
@@ -312,7 +439,6 @@ def _test_b0_robustness(
     *,
     n_quad: int,
 ) -> dict[str, Any]:
-    """Критерий 5: робастность к ошибке B0 (±1%), отношение ошибки к теоретическому |delta_B0/(3*B0)| <= 1.05."""
     rich_recs = [r for r in test_records if r.regime == "rich"][:6] or test_records[:6]
     ratios: list[float] = []
     for eps in (-0.01, 0.01):
@@ -353,6 +479,8 @@ def run_eval_phase1(
 
     splits_out: dict[str, Any] = {}
     all_criteria: dict[str, bool] = {}
+    training_times: dict[str, float] = {}
+    profiling: dict[str, float] | None = None
 
     for sm in ("by_beacon", "by_geometry_extrap"):
         ckpt_path = models_dir / f"calibrator_{sm}.pt"
@@ -360,10 +488,15 @@ def run_eval_phase1(
             raise FileNotFoundError(
                 f"Не найден чекпоинт {ckpt_path}. Сначала запустите scripts/train_calibrator.py"
             )
-        model, _ = load_calibrator_checkpoint(ckpt_path, device="cpu")
+        model, ckpt_meta = load_calibrator_checkpoint(ckpt_path, device="cpu")
+        training_times[sm] = float(ckpt_meta.get("elapsed_seconds", float("nan")))
+
         splits = split_beacons(cache.beacons, sm, seed=seed)  # type: ignore[arg-type]
         val_records = cache.subset(splits["val"])
         test_records = cache.subset(splits["test"])
+
+        if profiling is None:
+            profiling = _profile_causal_step(model, test_records, n_quad=n_quad)
 
         print(f"\n=== Сплит {sm}: val={len(val_records)} траект., test={len(test_records)} траект. ===", flush=True)
         rng_val = np.random.default_rng(seed + 303)
@@ -434,6 +567,7 @@ def run_eval_phase1(
         splits_out[sm] = {
             "n_test_beacons": len(splits["test"]),
             "n_test_trajectories": len(test_records),
+            "train_elapsed_seconds": training_times[sm],
             "ekf_config": {"q_accel": ekf_cfg.q_accel, "r_meas": ekf_cfg.r_meas},
             "noiseless": res_clean,
             "noisy_1nT": res_noisy,
@@ -444,6 +578,8 @@ def run_eval_phase1(
                 "c1_noiseless_near_gain_offline": float(c1_gain_off),
                 "c1_noiseless_near_gain_online": float(c1_gain_on),
                 "c1_noiseless_far_ratio": float(c1_far_ratio),
+                "c1_valid_rate_offline": float(res_clean["near_1p05_3p0"]["ml_offline"]["valid_rate"]),
+                "c1_valid_rate_online": float(res_clean["near_1p05_3p0"]["ml_online"]["valid_rate"]),
                 "c1_passed": crit1,
                 "c2_noisy_far_ratio": float(n_far_ratio),
                 "c2_passed": crit2,
@@ -455,14 +591,18 @@ def run_eval_phase1(
             },
         }
 
+    total_train_s = float(sum(v for v in training_times.values() if np.isfinite(v)))
     return {
         "meta": {
             "seed": seed,
             "n_quad": n_quad,
             "workers_used": workers,
             "elapsed_seconds": float(time.perf_counter() - t0),
+            "total_train_seconds": total_train_s,
+            "train_seconds_by_split": training_times,
             "overall_decision": "PASS" if all(all_criteria.values()) else "FAIL",
         },
+        "profiling_causal_step": profiling or {},
         "splits": splits_out,
     }
 
@@ -470,6 +610,7 @@ def run_eval_phase1(
 def render_markdown_report(data: dict[str, Any]) -> str:
     lines: list[str] = []
     m = data["meta"]
+    prof = data["profiling_causal_step"]
     lines.append("# Отчёт Фазы 1 — Приёмка калибратора CrossedSolenoids (Вариант B, 2P)")
     lines.append("")
     lines.append(
@@ -477,18 +618,29 @@ def render_markdown_report(data: dict[str, Any]) -> str:
         f"**Seed:** `{m['seed']}` | **Workers:** `{m['workers_used']}` | "
         f"**n_quad:** `{m['n_quad']}` | **Время оценки:** `{m['elapsed_seconds']:.1f} с`"
     )
+    lines.append(
+        f"- **Общее время обучения (оба сплита):** `{m['total_train_seconds']:.1f} с` "
+        + "(" + ", ".join(f"`{k}`: `{v:.1f} с`" for k, v in m["train_seconds_by_split"].items()) + ")"
+    )
+    if prof:
+        lines.append(
+            f"- **Профилирование каузального шага (`CalibratorState.update + correct`, {prof['n_frames_profiled']} кадров):** "
+            f"`update = {prof['update_ms_per_frame']:.3f} мс`, `correct = {prof['correct_ms_per_frame']:.3f} мс`, "
+            f"**итого `{prof['total_ms_per_frame']:.3f} мс/кадр` ({prof['throughput_hz']:.1f} Гц)**"
+        )
     lines.append("")
 
     for sm, sp in data["splits"].items():
         acc = sp["acceptance"]
-        lines.append(f"## Сплит `{sm}` (отложенных маяков: {sp['n_test_beacons']}, траекторий: {sp['n_test_trajectories']})")
+        lines.append(f"## Сплит `{sm}` (маяков test: {sp['n_test_beacons']}, траекторий: {sp['n_test_trajectories']})")
         lines.append("")
         lines.append("| Критерий приёмки | Результат | Статус |")
         lines.append("|---|---|---|")
         lines.append(
-            f"| 1. Бесшумный `[1.05, 3.0)` выигрыш offline / online & `[5,15]` ratio | "
-            f"`{acc['c1_noiseless_near_gain_offline']:.2f}x` / `{acc['c1_noiseless_near_gain_online']:.2f}x`, far `{acc['c1_noiseless_far_ratio']:.3f}` | "
-            f"**{'PASS' if acc['c1_passed'] else 'FAIL'}** |"
+            f"| 1. Бесшумный `[1.05, 3.0)` выигрыш off/on, valid off/on, `[5,15]` ratio | "
+            f"`{acc['c1_noiseless_near_gain_offline']:.2f}x` / `{acc['c1_noiseless_near_gain_online']:.2f}x`, "
+            f"valid `{acc['c1_valid_rate_offline']*100:.2f}%`/`{acc['c1_valid_rate_online']*100:.2f}%`, "
+            f"far `{acc['c1_noiseless_far_ratio']:.3f}` | **{'PASS' if acc['c1_passed'] else 'FAIL'}** |"
         )
         lines.append(
             f"| 2. Шум `1 нТл`: превосходство над Dipole и EKF в `[1.05,3)` и `[3,5)`, far ratio | "
@@ -509,17 +661,59 @@ def render_markdown_report(data: dict[str, Any]) -> str:
         lines.append("")
 
         for mode_label, mode_key in (("Бесшумный режим (`sigma = 0`)", "noiseless"), ("Шумный режим (`sigma = 1 нТл`)", "noisy_1nT")):
-            lines.append(f"### {mode_label} — RMS (мм) по бинам `rho`")
+            lines.append(f"### {mode_label} — RMS / p95 (мм) и `valid_rate` по бинам `rho`")
             lines.append("")
-            lines.append("| Бин `rho` | Dipole | Causal EKF | ML Offline + LM | ML Online + LM | Oracle LM |")
+            lines.append("| Бин `rho` | Dipole RMS/p95 (val%) | Causal EKF RMS/p95 (val%) | ML Offline RMS/p95 (val%) | ML Online RMS/p95 (val%) | Oracle LM RMS/p95 (val%) |")
             lines.append("|---|---|---|---|---|---|")
             bb = sp[mode_key]["by_bin"]
             for lbl in RHO_BIN_LABELS:
-                row = [f"{bb[lbl][k]['rms_mm']:.2f}" for k in ("dipole", "ekf", "ml_offline", "ml_online", "oracle_lm")]
-                lines.append(f"| `{lbl}` | " + " | ".join(row) + " |")
+                cells = [
+                    f"{bb[lbl][k]['rms_mm']:.2f}/{bb[lbl][k]['p95_mm']:.2f} ({bb[lbl][k]['valid_rate']*100:.1f}%)"
+                    for k in ("dipole", "ekf", "ml_offline", "ml_online", "oracle_lm")
+                ]
+                lines.append(f"| `{lbl}` | " + " | ".join(cells) + " |")
             n_agg = sp[mode_key]["near_1p05_3p0"]
-            row_n = [f"{n_agg[k]['rms_mm']:.2f}" for k in ("dipole", "ekf", "ml_offline", "ml_online", "oracle_lm")]
-            lines.append("| **`[1.05, 3.0)`** | " + " | ".join(row_n) + " |")
+            cells_n = [
+                f"{n_agg[k]['rms_mm']:.2f}/{n_agg[k]['p95_mm']:.2f} ({n_agg[k]['valid_rate']*100:.1f}%)"
+                for k in ("dipole", "ekf", "ml_offline", "ml_online", "oracle_lm")
+            ]
+            lines.append("| **`[1.05, 3.0)`** | " + " | ".join(cells_n) + " |")
+            lines.append("")
+
+        # Разбивка точности энкодера и калибровки неопределённости по 5 режимам (sigma=0 и sigma=1 nT)
+        for mode_label, mode_key in (("Точность энкодера и калибровка неопределённости (`sigma = 0`)", "noiseless"), ("Точность энкодера и калибровка неопределённости (`sigma = 1 нТл`)", "noisy_1nT")):
+            lines.append(f"### {mode_label} — по 5 режимам траекторий")
+            lines.append("")
+            lines.append("| Режим (N) | RMSE p1 (raw/eff) | RMSE dp2 (raw/eff) | Med err R / L | mean std p1 / dp2 | 2σ cov p1 / dp2 | gate g_p1 / g_dp2 / conf |")
+            lines.append("|---|---|---|---|---|---|---|")
+            ebr = sp[mode_key]["encoder_by_regime"]
+            for reg in TRAJECTORY_REGIMES:
+                if reg not in ebr:
+                    continue
+                r = ebr[reg]
+                lines.append(
+                    f"| `{reg}` ({r['n_trajs']}) | {r['rmse_p1_raw']:.3f} / {r['rmse_p1_eff']:.3f} | "
+                    f"{r['rmse_dp2_raw']:.3f} / {r['rmse_dp2_eff']:.3f} | "
+                    f"{r['med_rel_err_R']*100:.1f}% / {r['med_rel_err_L']*100:.1f}% | "
+                    f"{r['mean_std_p1']:.3f} / {r['mean_std_dp2']:.3f} | "
+                    f"{r['cov_2sigma_p1']*100:.1f}% / {r['cov_2sigma_dp2']*100:.1f}% | "
+                    f"{r['mean_gate_p1']:.2f} / {r['mean_gate_dp2']:.2f} / {r['mean_conf']:.2f} |"
+                )
+            lines.append("")
+
+        # Диагностика худших кадров ML Online в [2.0, 3.0) (sigma=0)
+        w23 = sp["noiseless"]["worst_online_2_3_top5"]
+        if w23:
+            lines.append("### Диагностика топ-5 худших кадров `ML Online` в `[2.0, 3.0)` (`sigma = 0`)")
+            lines.append("")
+            lines.append("| beacon / aspect | режим | кадр `t/T` | `rho` | err Online / Offline / Dip (мм) | `conf_t` | `R_hat/R` / `L_hat/L` |")
+            lines.append("|---|---|---|---|---|---|---|")
+            for w in w23:
+                lines.append(
+                    f"| b{w['beacon_id']} (`{w['aspect']:.2f}`) | `{w['regime']}` | `{w['t']}/{w['T']}` | `{w['rho']:.2f}` | "
+                    f"**{w['err_online_mm']:.1f}** / {w['err_offline_mm']:.1f} / {w['err_dip_mm']:.1f} | "
+                    f"`{w['conf_t']:.2f}` | `{w['R_ratio']:.2f}` / `{w['L_ratio']:.2f}` |"
+                )
             lines.append("")
 
     return "\n".join(lines)
