@@ -81,7 +81,7 @@ def main() -> None:
         window_size=args.window_size,
         use_raw_ab=args.use_raw_ab,
         use_invariants=not args.no_invariants,
-        include_beacon_params=False,
+        include_beacon_params=not args.exclude_beacon_params,
         target_mode=args.target_mode,
         padding=args.padding,
         split_mode=args.split_mode,

@@ -29,7 +29,7 @@ from mag_nav import (
     QuadrantPolicy,
     RotatingDipole,  # модель маяка: вращающийся магнитный диполь
     Scenario,  # «прогон»: источник + траектория + шум → результат
-    CrossedSolenoids,
+    Solenoid,
     radial_rays,  # генератор траектории: лучи из начала координат
 )
 from mag_nav.sim import visualize as viz  # готовые функции отрисовки
@@ -53,7 +53,7 @@ from mag_nav.sim import visualize as viz  # готовые функции отр
 #     quadrant_policy=QuadrantPolicy.STRICT,  # навигация работает в 1-м октанте
 # )
 
-beacon = CrossedSolenoids.from_b0(
+beacon = Solenoid.from_b0(
     origin=np.array([0.0, 0.0, 0.0]),  # маяк стоит в начале координат
     b0=3.5e-7,  # дипольная константа [Тл·м³]
     quadrant_policy=QuadrantPolicy.STRICT,  # навигация работает в 1-м октанте
