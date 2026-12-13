@@ -16,7 +16,6 @@
 #include "slides/s05_architecture.typ"
 #include "slides/s06_safety.typ"
 #include "slides/s07_results.typ"
-#metadata("end-main") &lt;end-main&gt;
 
 // ========================================================================= //
 // Дополнительные слайды (Appendix)

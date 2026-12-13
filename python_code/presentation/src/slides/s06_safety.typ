@@ -20,7 +20,7 @@
     )
     #v(2pt)
     #visual-frame(
-      diagram-dot("../../diagrams/safety.dot", width: 82%),
+      diagram-dot("../../diagrams/safety.dot", height: 8.3cm),
     )
   ],
   [

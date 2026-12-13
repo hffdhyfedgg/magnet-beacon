@@ -17,13 +17,13 @@
     block-box(0.0, 0.0, 4.1, 2.0, [Вход (кадры $0..t$)], [*21 признак* / кадр], [без утечек $R, L, r_0$], rgb("#EFF6FF"), col-ml-on)
     line((4.1, 1.0), (4.85, 1.0), mark: (end: ">"), stroke: 1.4pt + col-muted)
 
-    block-box(4.85, 0.0, 9.25, 2.0, [Frame MLP], [$21 -> 64 -> 64$], [LayerNorm + GELU], rgb("#DBEAFE"), col-ml-on)
+    block-box(4.85, 0.0, 9.25, 2.0, [Кодировщик кадра], [$21 -> 64 -> 64$], [LayerNorm + GELU], rgb("#DBEAFE"), col-ml-on)
     line((9.25, 1.0), (10.0, 1.0), mark: (end: ">"), stroke: 1.4pt + col-muted)
 
-    block-box(10.0, 0.0, 14.9, 2.0, [Attention + Max Pool], [взвешенное + макс.], [инвариантно к порядку], rgb("#ECFEFF"), col-ml-off)
+    block-box(10.0, 0.0, 14.9, 2.0, [Агрегация кадров], [взвешенное + макс.], [инвариантно к порядку], rgb("#ECFEFF"), col-ml-off)
     line((14.9, 1.0), (15.65, 1.0), mark: (end: ">"), stroke: 1.4pt + col-muted)
 
-    block-box(15.65, 0.0, 19.35, 2.0, [Head MLP], [$128 -> 64 -> 4$], [GELU + Softplus], rgb("#DBEAFE"), col-ml-on)
+    block-box(15.65, 0.0, 19.35, 2.0, [Выходной слой], [$128 -> 64 -> 4$], [GELU + Softplus], rgb("#DBEAFE"), col-ml-on)
     line((19.35, 1.0), (20.1, 1.0), mark: (end: ">"), stroke: 1.4pt + col-muted)
 
     block-box(20.1, 0.0, 24.3, 2.0, [Выход: 4 числа], [$mu_(p_1), mu_(delta p_2)$], [и дисперсии $sigma_1^2, sigma_2^2$], rgb("#ECFDF5"), col-oracle)

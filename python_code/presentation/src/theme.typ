@@ -144,9 +144,9 @@
       h(1.2em)
       context {
         let cur = utils.slide-counter.get().first()
-        let marks = query(<end-main>)
-        let tot = if marks.len() > 0 {
-          utils.slide-counter.at(marks.first().location()).first()
+        let secs = query(heading.where(level: 1))
+        let tot = if secs.len() >= 2 {
+          utils.slide-counter.at(secs.at(1).location()).first() - 1
         } else {
           utils.last-slide-number
         }
@@ -167,13 +167,13 @@
 // Поддержка встроенного рендера Graphviz (.dot) через WASM
 #import "@preview/diagraph:0.3.3": raw-render
 
-#let diagram-dot(path, width: 100%) = {
+#let diagram-dot(path, width: auto, height: auto) = {
   let resolved = if path.starts-with("../../diagrams/") {
     "../diagrams/" + path.trim("../../diagrams/", at: start)
   } else {
     path
   }
   align(center)[
-    #raw-render(raw(read(resolved)), width: width)
+    #raw-render(raw(read(resolved)), width: width, height: height)
   ]
 }

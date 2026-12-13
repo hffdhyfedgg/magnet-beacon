@@ -2,6 +2,35 @@
 #import "@preview/lilaq:0.2.0" as lq
 #import "../theme.typ": *
 
+#let label-ru-map = (
+  "Dipole": "Диполь",
+  "ML Online": "ML онлайн",
+  "ML Offline": "ML офлайн",
+  "Causal EKF": "Фильтр Калмана (EKF)",
+  "Oracle LM": "Эталон (точные R, L)",
+  "Oracle 2P": "Эталон (точные R, L)",
+  "Oracle (точные R, L)": "Эталон (точные R, L)",
+  "ML Calibrated": "ML-калибратор",
+  "ML Online (дальняя зона [5, 15])": "ML онлайн (дальняя зона)",
+  "Искажённые 1.5x (R, L)": "Искажённая геометрия 1.5×",
+  "train_nll": "Обучение (NLL)",
+  "val_nll": "Валидация (NLL)",
+  "Гейт g_p1": "Доверие по октуполю (w₁)",
+  "Гейт g_dp2": "Доверие по 5-му порядку (w₂)",
+  "Уверенность conf": "Общая уверенность",
+  "Значение гейта / уверенности": "Вес доверия / уверенность",
+  "rich": "Богатая",
+  "straight": "Прямая",
+  "local_short": "Короткая",
+  "far_only": "Дальняя",
+  "near_axis": "Около оси",
+  "Теория |(1 + delta)^(1/3) - 1|": "Теория |(1 + δ)^(1/3) − 1|",
+)
+
+#let tr-label(s) = {
+  if s in label-ru-map { label-ru-map.at(s) } else { s }
+}
+
 #let series-stroke(key) = {
   let col = series-color(key)
   if key == "ml_offline" or key == "oracle" or key == "ml_online_far" {
@@ -47,8 +76,8 @@
 ) = {
   let d = json(json-path)
   let xs = d.x
-  let xl = if xlabel-override != none { xlabel-override } else { d.xlabel }
-  let yl = if ylabel-override != none { ylabel-override } else { d.ylabel }
+  let xl = tr-label(if xlabel-override != none { xlabel-override } else { d.xlabel })
+  let yl = tr-label(if ylabel-override != none { ylabel-override } else { d.ylabel })
   let xsc = if "xscale" in d { d.xscale } else { "linear" }
   let ysc = if "yscale" in d { d.yscale } else { "linear" }
   let ptype = d.at("plot_type", default: "line")
@@ -58,6 +87,7 @@
   for s in d.series {
     let sx = s.at("x", default: xs)
     let yhi = s.at("y_hi", default: none)
+    let slbl = tr-label(s.label)
     if ptype == "scatter" {
       curves.push(lq.plot(
         sx,
@@ -65,7 +95,7 @@
         stroke: none,
         mark: "o",
         color: series-color(s.key),
-        label: s.label,
+        label: slbl,
       ))
     } else if cats != none {
       curves.push(lq.plot(
@@ -73,10 +103,10 @@
         s.y,
         mark: "o",
         stroke: series-stroke(s.key),
-        label: s.label,
+        label: slbl,
       ))
     } else {
-      let main-lbl = if show-p95 and yhi != none { s.label + " (медиана p50)" } else { s.label }
+      let main-lbl = if show-p95 and yhi != none { slbl + " (медиана p50)" } else { slbl }
       curves.push(lq.plot(
         sx,
         s.y,
@@ -90,14 +120,14 @@
           yhi,
           mark: none,
           stroke: (paint: series-color(s.key), thickness: 1.5pt, dash: "dashed"),
-          label: s.label + " (95-й перцентиль)",
+          label: slbl + " (95-й перцентиль)",
         ))
       }
     }
   }
 
   let xaxis-cfg = if cats != none {
-    (ticks: cats.enumerate().map(((i, c)) => (i, text(size: 8.5pt)[#c])))
+    (ticks: cats.enumerate().map(((i, c)) => (i, text(size: 8.5pt)[#tr-label(c)])))
   } else {
     (:)
   }

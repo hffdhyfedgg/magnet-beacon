@@ -1,6 +1,6 @@
 #import "../theme.typ": *
-#import "../plots/s03_legacy_distance_bins.typ" as p_bins
-#import "../plots/s03_legacy_error_dist.typ" as p_dist
+#import "../plots/s03_catboost_rl_map.typ" as p_map
+#import "../plots/s03_catboost_range_band.typ" as p_band
 
 == Первая попытка: покадровая поправка (CatBoost)
 
@@ -19,31 +19,36 @@
     line((11.4, 0.625), (12.3, 0.625), mark: (end: ">"), stroke: 1.2pt + col-muted)
     bx(12.3, 0.0, 16.5, 1.25, [Поправка $Delta r_t$], [$hat(r)_t = r_"dip" + Delta r_t$], rgb("#FFF7ED"), col-dipole)
     line((16.5, 0.625), (17.4, 0.625), mark: (end: ">"), stroke: 1.2pt + col-dipole)
-    bx(17.4, 0.0, 22.8, 1.25, [Почему провалилась], [утечка размера + сглаживание шума], rgb("#FEE2E2"), rgb("#DC2626"))
+    bx(17.4, 0.0, 23.8, 1.25, [Почему провалилась], [утечка масштаба + нет отката], rgb("#FEE2E2"), rgb("#DC2626"))
   })
 ]
 
 #v(4pt)
 #grid(
-  columns: (48%, 48%),
-  gutter: 14pt,
+  columns: (49%, 49%),
+  gutter: 12pt,
   visual-frame(
-    p_bins.render-plot(width: 100%, height: 4.9cm),
-    note: [Ошибка по дистанциям: без шума поправка ухудшает ответ],
+    p_map.render-plot(width: 9.2cm, height: 5.0cm),
+    note: [Карта $(R, L)$ при $B_0 = "const"$: красный — CatBoost хуже диполя],
   ),
   visual-frame(
-    p_dist.render-plot(width: 100%, height: 4.9cm),
-    note: [Распределение ошибок: выигрыш только за счёт подавления шума],
+    p_band.render-plot(width: 10.4cm, height: 5.0cm),
+    note: [Коридоры p10–p90 и медиана по дальности ($B_0 = "const"$)],
   ),
 )
 
-#v(2pt)
+#v(4pt)
+#let st = p_map.summary()
 #grid(
-  columns: (36%, 62%),
+  columns: (37%, 61%),
   gutter: 14pt,
-  kpi-box([#tbd("прогон CatBoost")], "ухудшение точности на бесшумных данных", accent: col-dipole),
+  kpi-box(
+    [#str(st.degraded_pct)%],
+    [области $(R, L)$: CatBoost хуже диполя (до #str(st.worst_ratio)×)],
+    accent: rgb("#DC2626"),
+  ),
   [
-    - На бесшумных данных поправка портила точную физику
-    - На новом маяке модель теряла точность из-за утечки масштаба в признаках
+    - Работает лишь в узком островке вокруг обучающего маяка и до 1.5 м
+    - При смене $(R, L)$ или экстраполяции по дальности деревья портят диполь без отката
   ],
 )
