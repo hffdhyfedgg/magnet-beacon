@@ -56,8 +56,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--sigma",
         type=float,
-        default=1e-9,
-        help="СКО гауссова шума отсчётов, Тл.",
+        default=0.0,
+        help="СКО гауссова шума отсчётов, Тл (0.0 — чистая геометрия без эффекта сглаживания шума).",
     )
     ap.add_argument(
         "--baseline",
@@ -80,14 +80,14 @@ def build_parser() -> argparse.ArgumentParser:
     g1.add_argument("--l-grid-range", nargs=2, type=float, default=[0.04, 0.24], metavar=("L_MIN", "L_MAX"), help="Диапазон длины L, м.")
     g1.add_argument("--n-r", type=int, default=11, help="Число шагов по R.")
     g1.add_argument("--n-l", type=int, default=11, help="Число шагов по L.")
-    g1.add_argument("--map-r-min", type=float, default=0.30, help="Мин. дальность тестовой траектории для карты (R, L), м.")
-    g1.add_argument("--map-r-max", type=float, default=2.20, help="Макс. дальность тестовой траектории для карты (R, L), м.")
+    g1.add_argument("--map-r-min", type=float, default=0.20, help="Мин. дальность тестовой траектории для карты (R, L), м.")
+    g1.add_argument("--map-r-max", type=float, default=1.00, help="Макс. дальность тестовой траектории для карты (R, L), м.")
     g1.add_argument("--map-n-points", type=int, default=90, help="Число точек траектории на каждую ячейку карты (R, L).")
 
     # Параметры Графика 2: коридоры p10–p90 по дальности
     g2 = ap.add_argument_group("График 2: профиль ошибки по дальности (fill-between)")
-    g2.add_argument("--range-min", type=float, default=0.25, help="Мин. дальность профиля, м.")
-    g2.add_argument("--range-max", type=float, default=4.0, help="Макс. дальность профиля, м.")
+    g2.add_argument("--range-min", type=float, default=0.20, help="Мин. дальность профиля, м.")
+    g2.add_argument("--range-max", type=float, default=2.5, help="Макс. дальность профиля, м.")
     g2.add_argument("--train-r-max", type=float, default=1.5, help="Верхняя граница обучающей дальности (вертикальная линия), м.")
     g2.add_argument("--n-range-bins", type=int, default=15, help="Число бинов дальности.")
     g2.add_argument("--n-rays", type=int, default=8, help="Число случайных реализаций/лучей для оценки p10/p50/p90.")
