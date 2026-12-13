@@ -209,7 +209,12 @@ class RotatingDipole(MagneticSource):
         self, points: ArrayLike, phase: float = 0.0
     ) -> NDArray[np.float64]:
         rel = self.relative_points(points)
-        rel = enforce_quadrant(rel, self.quadrant_policy) if self._check_quadrant else rel
+        if self._check_quadrant:
+            if np.allclose(self.rotation_axis, AXIS_Z):
+                rel = enforce_quadrant(rel, self.quadrant_policy)
+            else:
+                rf = self.rotation_frame
+                rel = enforce_quadrant(rel @ rf, self.quadrant_policy) @ rf.T
         m_hat = self.moment_direction(phase + self.phase_offset)
         return dipole_field(rel, m_hat, self.dipole_constant)
 

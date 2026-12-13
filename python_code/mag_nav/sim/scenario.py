@@ -264,7 +264,13 @@ class Scenario:
         a_solve = self.frame_alignment.apply(a_meas)
         b_solve = self.frame_alignment.apply(b_meas)
 
-        sol = solve_position(a_solve, b_solve, self.b0_solve)
+        sol = solve_position(
+            a_solve,
+            b_solve,
+            self.b0_solve,
+            phase_offset=float(getattr(self.source, "phase_offset", 0.0)),
+            rotation_frame=getattr(self.source, "rotation_frame", None),
+        )
         est_rel = sol.points
         est_abs = est_rel + self.source.origin
 
@@ -447,7 +453,13 @@ def model_discrepancy_map(
 
     ab_truth = ab_from_source(source_truth, flat, n_harmonic=n_harmonic)
     b0_solve = float(b0 if b0 is not None else source_model.dipole_constant)
-    sol = solve_position(ab_truth.a, ab_truth.b, b0_solve)
+    sol = solve_position(
+        ab_truth.a,
+        ab_truth.b,
+        b0_solve,
+        phase_offset=float(getattr(source_truth, "phase_offset", 0.0)),
+        rotation_frame=getattr(source_truth, "rotation_frame", None),
+    )
 
     rel_true = source_truth.relative_points(flat)
     err = sol.points - rel_true
@@ -507,7 +519,13 @@ def boundary_radius_map(
     pts = dirs * r[:, np.newaxis]
 
     ab_truth = ab_from_source(source_truth, pts, n_harmonic=n_harmonic)
-    sol = solve_position(ab_truth.a, ab_truth.b, source_model.dipole_constant)
+    sol = solve_position(
+        ab_truth.a,
+        ab_truth.b,
+        source_model.dipole_constant,
+        phase_offset=float(getattr(source_truth, "phase_offset", 0.0)),
+        rotation_frame=getattr(source_truth, "rotation_frame", None),
+    )
     rel_true = source_truth.relative_points(pts)
 
     err_norm = np.linalg.norm(sol.points - rel_true, axis=-1)

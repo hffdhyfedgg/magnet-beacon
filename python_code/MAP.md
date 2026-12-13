@@ -1,0 +1,240 @@
+# Source Archive Map: `python_code`
+
+- **Included files:** 118 (1.0 MB)
+- **Skipped entries:** 67
+- **Max file size limit:** 512.0 KB
+
+## Directory Structure & Filtering Status
+
+- `.agentic/`
+  - `memory/`
+    - `process/`
+      - `start/`
+        - `first_plan_create.md` (14.0 KB) — `[INCLUDED]`
+  - `prompts/`
+    - `coder.md` (455 B) — `[INCLUDED]`
+    - `main.md` (4.2 KB) — `[INCLUDED]`
+    - `tmp.md` (600 B) — `[INCLUDED]`
+    - `tmp_current_plan.md` (0 B) — `[INCLUDED]`
+- `.pytest_cache/` — **[SKIP: ignored dir]**
+- `.venv/` — **[SKIP: ignored dir]**
+- `architecture/`
+  - `__pycache__/` — **[SKIP: ignored dir]**
+- `mag_nav/`
+  - `__pycache__/` — **[SKIP: ignored dir]**
+  - `ml/`
+    - `__pycache__/` — **[SKIP: ignored dir]**
+    - `__init__.py` (730 B) — `[INCLUDED]`
+    - `config.py` (4.8 KB) — `[INCLUDED]`
+    - `dataset.py` (16.1 KB) — `[INCLUDED]`
+    - `metrics.py` (29.3 KB) — `[INCLUDED]`
+    - `models.py` (17.2 KB) — `[INCLUDED]`
+    - `preprocessing.py` (5.5 KB) — `[INCLUDED]`
+    - `source_factory.py` (2.8 KB) — `[INCLUDED]`
+    - `splitting.py` (3.4 KB) — `[INCLUDED]`
+    - `training.py` (8.9 KB) — `[INCLUDED]`
+    - `visualize.py` (6.2 KB) — `[INCLUDED]`
+  - `navigation/`
+    - `__pycache__/` — **[SKIP: ignored dir]**
+    - `__init__.py` (915 B) — `[INCLUDED]`
+    - `orientation.py` (8.2 KB) — `[INCLUDED]`
+    - `position.py` (18.0 KB) — `[INCLUDED]`
+  - `noise/`
+    - `__pycache__/` — **[SKIP: ignored dir]**
+    - `__init__.py` (557 B) — `[INCLUDED]`
+    - `base.py` (3.1 KB) — `[INCLUDED]`
+    - `composite.py` (4.6 KB) — `[INCLUDED]`
+    - `gaussian.py` (5.6 KB) — `[INCLUDED]`
+  - `signal/`
+    - `__pycache__/` — **[SKIP: ignored dir]**
+    - `__init__.py` (995 B) — `[INCLUDED]`
+    - `ab_params.py` (12.5 KB) — `[INCLUDED]`
+    - `recovery.py` (9.8 KB) — `[INCLUDED]`
+  - `sim/`
+    - `__pycache__/` — **[SKIP: ignored dir]**
+    - `__init__.py` (1.0 KB) — `[INCLUDED]`
+    - `monte_carlo_sim.py` (17.7 KB) — `[INCLUDED]`
+    - `scenario.py` (22.5 KB) — `[INCLUDED]`
+    - `trajectory.py` (8.7 KB) — `[INCLUDED]`
+    - `visualize.py` (30.4 KB) — `[INCLUDED]`
+  - `source/`
+    - `__pycache__/` — **[SKIP: ignored dir]**
+    - `__init__.py` (833 B) — `[INCLUDED]`
+    - `base.py` (7.7 KB) — `[INCLUDED]`
+    - `dipole.py` (11.2 KB) — `[INCLUDED]`
+    - `solenoid.py` (15.2 KB) — `[INCLUDED]`
+  - `symbolic/`
+    - `__pycache__/` — **[SKIP: ignored dir]**
+    - `core/`
+      - `__pycache__/` — **[SKIP: ignored dir]**
+    - `harmonics/`
+      - `__pycache__/` — **[SKIP: ignored dir]**
+    - `tests/`
+      - `__pycache__/` — **[SKIP: ignored dir]**
+  - `__init__.py` (4.0 KB) — `[INCLUDED]`
+  - `convention.py` (8.8 KB) — `[INCLUDED]`
+- `ml_proto/`
+  - `__pycache__/` — **[SKIP: ignored dir]**
+  - `catboost_info/`
+  - `data/`
+    - `test.npz` (4.1 MB) — **[SKIP: size > 512.0 KB]**
+    - `train.npz` (12.2 MB) — **[SKIP: size > 512.0 KB]**
+  - `results/`
+    - `sigma1nT/`
+      - `errors_vs_range.png` (92.6 KB) — **[SKIP: binary extension (.png)]**
+      - `flight.png` (196.6 KB) — **[SKIP: binary extension (.png)]**
+      - `model.cbm` (23.9 MB) — **[SKIP: size > 512.0 KB]**
+      - `report.json` (1.8 KB) — `[INCLUDED]`
+  - `.gitignore` (13 B) — `[INCLUDED]`
+  - `__init__.py` (85 B) — `[INCLUDED]`
+  - `app.py` (5.7 KB) — `[INCLUDED]`
+  - `eval_flight.py` (38.5 KB) — `[INCLUDED]`
+  - `features.py` (4.7 KB) — `[INCLUDED]`
+  - `make_dataset.py` (5.2 KB) — `[INCLUDED]`
+  - `make_dataset_multi.py` (3.9 KB) — `[INCLUDED]`
+  - `plot_flight.py` (14.4 KB) — `[INCLUDED]`
+  - `README.md` (3.3 KB) — `[INCLUDED]`
+  - `README.md.old` (3.4 KB) — `[INCLUDED]`
+  - `train_catboost.py` (6.8 KB) — `[INCLUDED]`
+  - `train_catboost_multi.py` (2.8 KB) — `[INCLUDED]`
+- `presentation/`
+  - `images/`
+    - `a08_traj_3d_alt.svg` (39.8 KB) — `[INCLUDED]`
+    - `s01_traj_3d.svg` (40.0 KB) — `[INCLUDED]`
+  - `out/` — **[SKIP: ignored dir]**
+- `reports/`
+  - `phase1/`
+    - `phase1_report.json` (60.2 KB) — `[INCLUDED]`
+    - `phase1_report.md` (11.5 KB) — `[INCLUDED]`
+  - `viz/`
+    - `sprint1/`
+      - `data/`
+        - `01_traj_3d.json` (26.0 KB) — `[INCLUDED]`
+        - `02_traj_err_vs_step.json` (15.0 KB) — `[INCLUDED]`
+        - `03_traj_params_vs_step.json` (12.8 KB) — `[INCLUDED]`
+        - `04_beacon_err_cdf.json` (42.8 KB) — `[INCLUDED]`
+        - `05_beacon_err_vs_rho.json` (5.4 KB) — `[INCLUDED]`
+        - `06_beacon_angle_map_before.json` (5.2 KB) — `[INCLUDED]`
+        - `07_beacon_angle_map_after.json` (5.3 KB) — `[INCLUDED]`
+        - `08_beacon_err_vs_z_angle.json` (4.7 KB) — `[INCLUDED]`
+        - `09_fleet_err_vs_rho_noisy.json` (3.6 KB) — `[INCLUDED]`
+        - `10_fleet_p1_parity.json` (15.2 KB) — `[INCLUDED]`
+        - `11_fleet_dp2_parity.json` (15.0 KB) — `[INCLUDED]`
+        - `12_fleet_err_vs_aspect.json` (3.8 KB) — `[INCLUDED]`
+        - `13_obs_cross_zone_matrix.json` (2.6 KB) — `[INCLUDED]`
+        - `14_obs_uncertainty_by_mode.json` (2.4 KB) — `[INCLUDED]`
+        - `15_far_field_decay.json` (5.7 KB) — `[INCLUDED]`
+        - `16_train_loss_curves.json` (8.9 KB) — `[INCLUDED]`
+      - `plots/`
+        - `01_traj_3d.png` (277.8 KB) — **[SKIP: binary extension (.png)]**
+        - `02_traj_err_vs_step.png` (110.0 KB) — **[SKIP: binary extension (.png)]**
+        - `03_traj_params_vs_step.png` (97.1 KB) — **[SKIP: binary extension (.png)]**
+        - `04_beacon_err_cdf.png` (99.8 KB) — **[SKIP: binary extension (.png)]**
+        - `05_beacon_err_vs_rho.png` (124.8 KB) — **[SKIP: binary extension (.png)]**
+        - `06_beacon_angle_map_before.png` (62.3 KB) — **[SKIP: binary extension (.png)]**
+        - `07_beacon_angle_map_after.png` (63.2 KB) — **[SKIP: binary extension (.png)]**
+        - `08_beacon_err_vs_z_angle.png` (106.9 KB) — **[SKIP: binary extension (.png)]**
+        - `09_fleet_err_vs_rho_noisy.png` (112.3 KB) — **[SKIP: binary extension (.png)]**
+        - `10_fleet_p1_parity.png` (89.0 KB) — **[SKIP: binary extension (.png)]**
+        - `11_fleet_dp2_parity.png` (128.6 KB) — **[SKIP: binary extension (.png)]**
+        - `12_fleet_err_vs_aspect.png` (117.8 KB) — **[SKIP: binary extension (.png)]**
+        - `13_obs_cross_zone_matrix.png` (90.7 KB) — **[SKIP: binary extension (.png)]**
+        - `14_obs_uncertainty_by_mode.png` (65.9 KB) — **[SKIP: binary extension (.png)]**
+        - `15_far_field_decay.png` (123.1 KB) — **[SKIP: binary extension (.png)]**
+        - `16_train_loss_curves.png` (124.3 KB) — **[SKIP: binary extension (.png)]**
+    - `sprint2/`
+      - `data/`
+        - `s2_01_sz_offset.json` (5.1 KB) — `[INCLUDED]`
+        - `s2_02_non_orthogonality.json` (3.9 KB) — `[INCLUDED]`
+        - `s2_03_coil_asymmetry_4p.json` (5.2 KB) — `[INCLUDED]`
+        - `s2_04_b0_mismatch.json` (5.9 KB) — `[INCLUDED]`
+        - `s2_05_noise_sweep.json` (5.5 KB) — `[INCLUDED]`
+      - `plots/`
+        - `s2_01_sz_offset.png` (101.6 KB) — **[SKIP: binary extension (.png)]**
+        - `s2_02_non_orthogonality.png` (95.4 KB) — **[SKIP: binary extension (.png)]**
+        - `s2_03_coil_asymmetry_4p.png` (120.6 KB) — **[SKIP: binary extension (.png)]**
+        - `s2_04_b0_mismatch.png` (132.8 KB) — **[SKIP: binary extension (.png)]**
+        - `s2_05_noise_sweep.png` (110.4 KB) — **[SKIP: binary extension (.png)]**
+- `runs/`
+  - `flight_custom_beacon/`
+    - `abs_error_vs_range.png` (141.3 KB) — **[SKIP: binary extension (.png)]**
+    - `rel_error_vs_range.png` (127.6 KB) — **[SKIP: binary extension (.png)]**
+    - `trajectory_3d_ml.png` (168.6 KB) — **[SKIP: binary extension (.png)]**
+    - `trajectory_3d_no_ml.png` (171.9 KB) — **[SKIP: binary extension (.png)]**
+  - `flight_sigma0/`
+    - `abs_error_vs_range.png` (100.2 KB) — **[SKIP: binary extension (.png)]**
+    - `rel_error_vs_range.png` (111.0 KB) — **[SKIP: binary extension (.png)]**
+    - `trajectory_3d_ml.png` (168.7 KB) — **[SKIP: binary extension (.png)]**
+    - `trajectory_3d_no_ml.png` (169.1 KB) — **[SKIP: binary extension (.png)]**
+  - `flight_sigma1nT/`
+    - `abs_error_vs_range.png` (144.0 KB) — **[SKIP: binary extension (.png)]**
+    - `rel_error_vs_range.png` (147.6 KB) — **[SKIP: binary extension (.png)]**
+    - `trajectory_3d_ml.png` (204.0 KB) — **[SKIP: binary extension (.png)]**
+    - `trajectory_3d_no_ml.png` (214.0 KB) — **[SKIP: binary extension (.png)]**
+  - `sweep_sigma0_fixb0/`
+    - `sweep.json` (17.5 KB) — `[INCLUDED]`
+    - `sweep_direction.png` (223.2 KB) — **[SKIP: binary extension (.png)]**
+    - `sweep_length.png` (200.7 KB) — **[SKIP: binary extension (.png)]**
+    - `sweep_radius.png` (224.3 KB) — **[SKIP: binary extension (.png)]**
+  - `sweep_sigma1nT_fixb0/`
+    - `sweep.json` (17.3 KB) — `[INCLUDED]`
+    - `sweep_direction.png` (200.7 KB) — **[SKIP: binary extension (.png)]**
+    - `sweep_length.png` (199.8 KB) — **[SKIP: binary extension (.png)]**
+    - `sweep_radius.png` (200.8 KB) — **[SKIP: binary extension (.png)]**
+  - `sweep_sigma1nT_varb0/`
+    - `sweep.json` (5.9 KB) — `[INCLUDED]`
+    - `sweep_radius.png` (221.4 KB) — **[SKIP: binary extension (.png)]**
+- `scripts/`
+  - `__pycache__/` — **[SKIP: ignored dir]**
+  - `out/` — **[SKIP: ignored dir]**
+  - `compare_flights_ml.py` (8.6 KB) — `[INCLUDED]`
+  - `console_metrics.py` (948 B) — `[INCLUDED]`
+  - `demo.py` (9.0 KB) — `[INCLUDED]`
+  - `eval_flight_proto.py` (8.4 KB) — `[INCLUDED]`
+  - `prepare_presentation_data.py` (17.7 KB) — `[INCLUDED]`
+  - `render_presentation_3d.py` (3.9 KB) — `[INCLUDED]`
+  - `simple_nav.py` (7.4 KB) — `[INCLUDED]`
+  - `simple_nav_solen.py` (7.8 KB) — `[INCLUDED]`
+  - `simple_nav_solen_mc.py` (4.9 KB) — `[INCLUDED]`
+  - `sweep_proto.py` (10.1 KB) — `[INCLUDED]`
+  - `train_ml_corrector.py` (5.3 KB) — `[INCLUDED]`
+  - `visualize_flight.py` (8.6 KB) — `[INCLUDED]`
+  - `visualize_ml_training.py` (834 B) — `[INCLUDED]`
+- `tests/`
+  - `__pycache__/` — **[SKIP: ignored dir]**
+  - `primitives/`
+    - `__pycache__/` — **[SKIP: ignored dir]**
+    - `__init__.py` (257 B) — `[INCLUDED]`
+    - `ab_checks.py` (4.8 KB) — `[INCLUDED]`
+    - `dipole_checks.py` (8.4 KB) — `[INCLUDED]`
+    - `nav_checks.py` (6.8 KB) — `[INCLUDED]`
+  - `__init__.py` (38 B) — `[INCLUDED]`
+  - `conftest.py` (2.7 KB) — `[INCLUDED]`
+  - `test_ab_params.py` (2.2 KB) — `[INCLUDED]`
+  - `test_dipole.py` (2.7 KB) — `[INCLUDED]`
+  - `test_ml.py` (6.1 KB) — `[INCLUDED]`
+  - `test_ml_parallel.py` (1.2 KB) — `[INCLUDED]`
+  - `test_ml_proto_cli.py` (16.6 KB) — `[INCLUDED]`
+  - `test_navigation.py` (3.5 KB) — `[INCLUDED]`
+  - `test_noise.py` (4.2 KB) — `[INCLUDED]`
+  - `test_optimizations.py` (3.6 KB) — `[INCLUDED]`
+  - `test_placeholder.py` (1.1 KB) — `[INCLUDED]`
+  - `test_recovery.py` (3.0 KB) — `[INCLUDED]`
+  - `test_scenario.py` (10.0 KB) — `[INCLUDED]`
+  - `test_solenoid.py` (3.0 KB) — `[INCLUDED]`
+  - `test_trajectory.py` (3.3 KB) — `[INCLUDED]`
+  - `test_visualize.py` (3.4 KB) — `[INCLUDED]`
+- `tmp/`
+  - `tmp.md` (20.5 KB) — `[INCLUDED]`
+  - `tmp2.md` (17.7 KB) — `[INCLUDED]`
+  - `tmp3.md` (19.3 KB) — `[INCLUDED]`
+- `usage/`
+- `workflow/`
+  - `major/`
+- `.gitignore` (19 B) — `[INCLUDED]`
+- `.python-version` (5 B) — `[INCLUDED]`
+- `pyproject.toml` (1.0 KB) — `[INCLUDED]`
+- `python_code.tar.xz` (311.7 KB) — **[SKIP: binary extension (.xz)]**
+- `README.md` (1.8 KB) — `[INCLUDED]`
+- `tmp.md` (292 B) — `[INCLUDED]`
+- `uv.lock` (880.0 KB) — **[SKIP: size > 512.0 KB]**

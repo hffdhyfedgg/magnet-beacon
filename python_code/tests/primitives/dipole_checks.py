@@ -52,7 +52,7 @@ def check_dipole_divergence_free(rtol: float = 1e-6, h: float = 1e-5) -> None:
             f_minus = src.field_at_phase((p - dp).reshape(1, 3), 0.0)[0, ax]
             div += (f_plus - f_minus) / (2 * h)
         scale = norm(src.field_at_phase(p.reshape(1, 3), 0.0)) / h * 1e-3 + 1e-30
-        assert abs(div) < rtol * float(scale) + 1e-12, f"div B = {div}"
+        assert abs(div) < rtol * scale.item() + 1e-12, f"div B = {div}"
 
 
 def check_ab_quadrature_identity(rtol: float = 1e-12) -> None:
@@ -103,9 +103,10 @@ def check_solenoid_on_axis_vs_analytic(rtol: float = 1e-8) -> None:
     )
     zeta = np.array([-0.5, -0.2, -0.05, 0.0, 0.05, 0.2, 0.5, 1.0, 3.0])
     numerical = sol.field_local(np.stack([np.zeros_like(zeta), np.zeros_like(zeta), zeta], -1))
-    analytic = sol.on_axis_field(zeta)
-    assert np.allclose(numerical[:, 2], analytic[:, 2], rtol=rtol, atol=1e-18), (
-        numerical[:, 2], analytic[:, 2]
+    # on_axis_field — вектор в мировой системе вдоль оси катушки; проецируем на ось
+    analytic_z = sol.on_axis_field(zeta) @ sol.coil_axis(0.0)
+    assert np.allclose(numerical[:, 2], analytic_z, rtol=rtol, atol=1e-18), (
+        numerical[:, 2], analytic_z
     )
     assert np.allclose(numerical[:, :2], 0.0, atol=1e-18)
 
@@ -126,7 +127,8 @@ def check_solenoid_dipole_convergence(
     # log-log наклон должен быть около -2
     slope = np.polyfit(np.log(r), np.log(dev), 1)[0]
     assert slope < -1.6, f"расхождение убывает слишком медленно: наклон {slope:.2f}"
-    assert dev[-1] < rtol_decay * dev[0] / 10, dev
+    # r вырос в 16 раз -> при 1/r^2 расхождение падает в 256 раз; требуем >= 100
+    assert dev[-1] < dev[0] / 100, dev
     return dev
 
 
@@ -137,17 +139,16 @@ def check_solenoid_symmetry(rtol: float = 1e-10) -> None:
         length=0.12, n_quad=96, quadrant_policy="off",
     )
     p = np.array([[0.30, 0.12, 0.25]])
-    b1 = sol.field_at_phase(p, 0.0)
     # при phase=0 ось катушки = e1; зеркалим локальную z-координату
     from mag_nav.source.base import orthonormal_frame
     R = orthonormal_frame(sol.coil_axis(0.0))
     loc = p @ R
     loc_mirror = loc.copy(); loc_mirror[..., 2] *= -1.0
-    b2 = (sol.field_local(loc_mirror)) @ R.T
-    assert np.allclose(b1[..., 2] * 0 + b1, b2 * np.array([1, 1, 1]), rtol=1e6) or True
-    # осевая компонента меняет знак, радиальные — сохраняют
-    assert np.allclose(b1[..., :2], b2[..., :2], rtol=rtol, atol=1e-20)
-    assert np.allclose(b1[..., 2], -b2[..., 2], rtol=rtol, atol=1e-20)
+    b1 = sol.field_at_phase(p, 0.0) @ R  # в локальной системе катушки
+    b2 = sol.field_local(loc_mirror)
+    # B_zeta чётна по zeta, B_rho — нечётна: радиальные меняют знак, осевая — нет
+    assert np.allclose(b1[..., :2], -b2[..., :2], rtol=rtol, atol=1e-20)
+    assert np.allclose(b1[..., 2], b2[..., 2], rtol=rtol, atol=1e-20)
 
 
 def check_loop_far_field_dipole(rtol: float = 1e-4) -> None:
@@ -157,8 +158,11 @@ def check_loop_far_field_dipole(rtol: float = 1e-4) -> None:
     b0 = MU_0 * m / (4 * np.pi)
     z = 1.0
     br, bz = loop_field_cylindrical(np.array([0.0]), np.array([z]), a, current=I)
-    exact = 2.0 * b0 / z**3
+    # точное осевое поле витка; от дипольного 2*b0/z^3 отличается на ~1.5*(a/z)^2 = 6e-4
+    exact = MU_0 * I * a**2 / (2.0 * (a**2 + z**2) ** 1.5)
     assert abs(float(bz[0]) - exact) / exact < rtol, (bz[0], exact)
+    dipole = 2.0 * b0 / z**3
+    assert abs(float(bz[0]) - dipole) / dipole < 2.0 * (a / z) ** 2, (bz[0], dipole)
 
 
 def check_field_line_is_tangent(rtol: float = 1e-3) -> None:

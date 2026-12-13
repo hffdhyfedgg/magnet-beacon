@@ -239,7 +239,10 @@ class Solenoid(MagneticSource):
     def field_at_phase(self, points: ArrayLike, phase: float = 0.0) -> NDArray[np.float64]:
         rel = self.relative_points(points)
         if self.quadrant_policy is QuadrantPolicy.STRICT:
-            rel = enforce_quadrant(rel, QuadrantPolicy.STRICT)
+            if np.allclose(self.rotation_axis, AXIS_Z):
+                rel = enforce_quadrant(rel, QuadrantPolicy.STRICT)
+            else:
+                enforce_quadrant(rel @ self.rotation_frame, QuadrantPolicy.STRICT)
 
         axis = self.coil_axis(phase)
         R = orthonormal_frame(axis)  # столбцы: e1_perp, e2_perp, axis

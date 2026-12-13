@@ -302,6 +302,8 @@ def solve_position(
     w_clip_tol: float = _DEFAULT_W_CLIP_TOL,
     quadrant_policy: QuadrantPolicy | str = QuadrantPolicy.RELAXED,
     return_uvw_norm: bool = True,
+    phase_offset: float = 0.0,
+    rotation_frame: ArrayLike | None = None,
 ) -> PositionSolution:
     """Решить обратную навигационную задачу.
 
@@ -345,6 +347,11 @@ def solve_position(
         # не падаем: просто пометим такие точки как недействительные
         pass
 
+    if phase_offset != 0.0:
+        c = float(np.cos(phase_offset))
+        s = float(np.sin(phase_offset))
+        a, b = c * a - s * b, s * a + c * b
+
     inv = ab_invariants(a, b)
     points, uvw, r, valid, reasons = _solve_from_invariants_full(
         inv, b0, tol=tol, uvw_tol=uvw_tol, w_clip_tol=w_clip_tol
@@ -363,6 +370,13 @@ def solve_position(
         # CLIP меняет координаты, так что в этом специальном режиме направление
         # восстанавливаем из уже обрезанных точек.
         uvw = points / np.where(r > 0, r, np.nan)[..., np.newaxis]
+
+    if rotation_frame is not None:
+        rf = np.asarray(rotation_frame, dtype=np.float64)
+        if rf.shape != (3, 3):
+            raise ValueError(f"rotation_frame должна иметь форму (3, 3), получено {rf.shape}")
+        points = points @ rf.T
+        uvw = uvw @ rf.T
 
     uvw_n = norm(uvw, axis=-1)
 

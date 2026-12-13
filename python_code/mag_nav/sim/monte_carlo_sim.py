@@ -265,7 +265,13 @@ class MonteCarloSimulator:
         else:
             raise ValueError(f"Неизвестный inject_at: {mode!r}")
 
-        sol = solve_position(a_meas, b_meas, self.b0_solve)
+        sol = solve_position(
+            a_meas,
+            b_meas,
+            self.b0_solve,
+            phase_offset=float(getattr(self.source, "phase_offset", 0.0)),
+            rotation_frame=getattr(self.source, "rotation_frame", None),
+        )
         est_rel = sol.points
         est_abs = est_rel + self.source.origin
 

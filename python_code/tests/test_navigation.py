@@ -119,3 +119,30 @@ def test_position_solution_accessors():
     assert sol.validity_ratio == 1.0
     assert sol.valid_only().shape == (10, 3)
     assert sol.where_invalid().shape == (0, 3)
+
+
+def test_beacon_configurations_roundtrip():
+    """Навигация корректна при ненулевых origin, phase_offset и наклонной rotation_axis."""
+    from mag_nav import QuadrantPolicy, RotatingDipole, Scenario, SensorConfig
+
+    origin = np.array([1.2, -0.7, 0.4])
+    dipole = RotatingDipole(
+        origin=origin,
+        b0=2.5e-7,
+        rotation_axis=np.array([1.0, -2.0, 3.0]),
+        phase_offset=1.1,
+        quadrant_policy=QuadrantPolicy.RELAXED,
+    )
+    pts_local = np.array([[0.3, 0.5, 0.2], [0.8, -0.2, 0.4], [0.2, 0.9, 0.05]])
+    pts_world = pts_local @ dipole.rotation_frame.T + origin
+    rot_sensor = RotationMatrix.from_euler(0.2, -0.4, 0.7)
+
+    res = Scenario(
+        source=dipole,
+        trajectory=pts_world,
+        sensor=SensorConfig(samples_per_period=32, n_periods=2),
+        inject_at="samples",
+        frame_alignment=rot_sensor,
+    ).run()
+    assert res.valid.all()
+    assert np.allclose(res.estimated_positions_abs, pts_world, atol=1e-12)
