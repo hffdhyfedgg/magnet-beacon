@@ -1,25 +1,16 @@
 digraph Architecture {
   rankdir=LR;
   graph [fontname="Arial", fontsize=11, bgcolor="transparent", pad="0.15", nodesep="0.3", ranksep="0.35"];
-  node  [fontname="Arial", fontsize=11, shape=box, style="rounded,filled", fillcolor="#F8FAFC", color="#CBD5E1", penwidth=1.3];
-  edge  [fontname="Arial", fontsize=10, color="#475569", penwidth=1.3];
+  node  [fontname="Arial", fontsize=10.5, shape=box, style="rounded,filled", fillcolor="#F8FAFC", color="#CBD5E1", penwidth=1.3];
+  edge  [fontname="Arial", fontsize=9.5, color="#475569", penwidth=1.2];
 
-  sensor [label="Поле y_t\n(6 компонент)", fillcolor="#EFF6FF", color="#2563EB"];
-  feats  [label="Признаки без\nмасштаба r₀"];
-  gru    [label="Нейросеть (GRU)\nоценка (u, v) и σ²", fillcolor="#DBEAFE", color="#2563EB", penwidth=1.6];
-  state  [label="Накопление по\nкадрам (точность)", fillcolor="#ECFEFF", color="#0891B2"];
-  gate   [label="Контроль допусков\nи откат к диполю", fillcolor="#FEF3C7", color="#92400E"];
+  sensor [label="Поле (a_t, b_t)\n6 компонент", fillcolor="#EFF6FF", color="#2563EB"];
+  feats  [label="21 безразмерный\nпризнак (без r₀)"];
+  net    [label="DeepSets + Attention\nMLP → Pool → Head\n(μ, σ²)", fillcolor="#DBEAFE", color="#2563EB", penwidth=1.6];
+  gate   [label="Смешивание с диполем\nвес доверия w ∈ [0,1]", fillcolor="#FEF3C7", color="#92400E"];
   solver [label="Физический решатель\n(нелинейный МНК)", fillcolor="#ECFDF5", color="#059669", penwidth=1.6];
-  output [label="Координата r*\nи невязка", fillcolor="#F8FAFC", color="#111827", penwidth=1.5];
+  output [label="Координата r*\nи невязка поля", fillcolor="#F8FAFC", color="#111827", penwidth=1.5];
 
-  {rank=same; sensor; feats; gru;}
-  {rank=same; state; gate; solver; output;}
-
-  sensor -> feats;
-  feats  -> gru;
-  gru    -> state [label=" (μ, σ²)"];
-  state  -> gate  [label=" (u*, v*)"];
-  gate   -> solver [label=" (R*, L*)"];
-  sensor -> solver [label=" y_t"];
-  solver -> output;
+  sensor -> feats -> net -> gate -> solver -> output;
+  sensor -> solver [style=dashed, label=" y_t"];
 }

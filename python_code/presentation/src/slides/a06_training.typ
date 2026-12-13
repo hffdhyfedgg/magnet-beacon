@@ -7,11 +7,11 @@
   columns: (48%, 50%),
   gutter: 14pt,
   visual-frame(
-    diagram-dot("../../diagrams/pipeline.dot", width: 66%),
-    note: [Генерация маяков Соболя, обучение GRU с NLL и проверка инвариантности],
+    diagram-dot("../../diagrams/pipeline.dot", width: 56%),
+    note: [Генерация маяков Соболя, обучение DeepSets + Attention с NLL и проверка инвариантности],
   ),
   visual-frame(
-    p_a06.render-plot(width: 100%, height: 6.2cm),
+    p_a06.render-plot(width: 100%, height: 5.8cm),
     note: [Сходимость гауссовой функции потерь (NLL) при обучении],
   ),
 )

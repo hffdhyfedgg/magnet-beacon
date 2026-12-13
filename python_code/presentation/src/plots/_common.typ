@@ -42,6 +42,7 @@
   xlabel-override: none,
   ylabel-override: none,
   legend-pos: top + right,
+  show-p95: false,
   extra: (),
 ) = {
   let d = json(json-path)
@@ -53,38 +54,50 @@
   let ptype = d.at("plot_type", default: "line")
   let cats = d.at("categories", default: none)
 
-  let curves = d.series.map(s => {
+  let curves = ()
+  for s in d.series {
     let sx = s.at("x", default: xs)
+    let yhi = s.at("y_hi", default: none)
     if ptype == "scatter" {
-      lq.plot(
+      curves.push(lq.plot(
         sx,
         s.y,
         stroke: none,
         mark: "o",
         color: series-color(s.key),
         label: s.label,
-      )
+      ))
     } else if cats != none {
-      lq.plot(
+      curves.push(lq.plot(
         sx,
         s.y,
         mark: "o",
         stroke: series-stroke(s.key),
         label: s.label,
-      )
+      ))
     } else {
-      lq.plot(
+      let main-lbl = if show-p95 and yhi != none { s.label + " (медиана p50)" } else { s.label }
+      curves.push(lq.plot(
         sx,
         s.y,
         mark: none,
         stroke: series-stroke(s.key),
-        label: s.label,
-      )
+        label: main-lbl,
+      ))
+      if show-p95 and yhi != none {
+        curves.push(lq.plot(
+          sx,
+          yhi,
+          mark: none,
+          stroke: (paint: series-color(s.key), thickness: 1.5pt, dash: "dashed"),
+          label: s.label + " (95-й перцентиль)",
+        ))
+      }
     }
-  })
+  }
 
   let xaxis-cfg = if cats != none {
-    (ticks: cats.enumerate().map(((i, c)) => (i, text(size: 9pt)[#c])))
+    (ticks: cats.enumerate().map(((i, c)) => (i, text(size: 8.5pt)[#c])))
   } else {
     (:)
   }
