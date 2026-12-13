@@ -1,0 +1,14 @@
+digraph Pipeline {
+  rankdir=TB;
+  graph [fontname="Arial", fontsize=11, bgcolor="transparent", pad="0.15", nodesep="0.28", ranksep="0.32"];
+  node  [fontname="Arial", fontsize=10.5, shape=box, style="rounded,filled", fillcolor="#F8FAFC", color="#CBD5E1", penwidth=1.2];
+  edge  [fontname="Arial", fontsize=9.5, color="#475569", penwidth=1.2];
+
+  gen   [label="Генератор маяков (Соболь)\n+ траектории и шум", fillcolor="#EFF6FF", color="#2563EB"];
+  split [label="Разбиения: новые маяки\nи экстраполяция геометрии"];
+  train [label="Обучение GRU-калибратора\nфункция потерь с дисперсией", fillcolor="#DBEAFE", color="#2563EB"];
+  eval  [label="Проверка инвариантности\nмасштаб, B₀ ±1%, дальняя зона", fillcolor="#ECFDF5", color="#059669"];
+  rep   [label="Итоговые метрики\n(офлайн и онлайн)", fillcolor="#F8FAFC", color="#111827"];
+
+  gen -> split -> train -> eval -> rep;
+}
