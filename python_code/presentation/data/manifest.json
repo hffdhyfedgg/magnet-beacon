@@ -111,56 +111,56 @@
     {
       "figure_id": "a04_sz_offset",
       "source": "reports/viz/sprint2/data/s2_01_sz_offset.json",
-      "status": "ok",
+      "status": "missing_source",
       "decimation": {
-        "method": "none",
+        "method": "placeholder",
         "seed": 20260401,
-        "n_before": 8,
-        "n_after": 8
+        "n_before": 0,
+        "n_after": 3
       }
     },
     {
       "figure_id": "a04_non_orthogonality",
       "source": "reports/viz/sprint2/data/s2_02_non_orthogonality.json",
-      "status": "ok",
+      "status": "missing_source",
       "decimation": {
-        "method": "none",
+        "method": "placeholder",
         "seed": 20260401,
-        "n_before": 7,
-        "n_after": 7
+        "n_before": 0,
+        "n_after": 3
       }
     },
     {
       "figure_id": "a04_coil_asymmetry_4p",
       "source": "reports/viz/sprint2/data/s2_03_coil_asymmetry_4p.json",
-      "status": "ok",
+      "status": "missing_source",
       "decimation": {
-        "method": "none",
+        "method": "placeholder",
         "seed": 20260401,
-        "n_before": 11,
-        "n_after": 11
+        "n_before": 0,
+        "n_after": 3
       }
     },
     {
       "figure_id": "a05_b0_mismatch",
       "source": "reports/viz/sprint2/data/s2_04_b0_mismatch.json",
-      "status": "ok",
+      "status": "missing_source",
       "decimation": {
-        "method": "none",
+        "method": "placeholder",
         "seed": 20260401,
-        "n_before": 11,
-        "n_after": 11
+        "n_before": 0,
+        "n_after": 3
       }
     },
     {
       "figure_id": "a05_noise_sweep",
       "source": "reports/viz/sprint2/data/s2_05_noise_sweep.json",
-      "status": "ok",
+      "status": "missing_source",
       "decimation": {
-        "method": "none",
+        "method": "placeholder",
         "seed": 20260401,
-        "n_before": 9,
-        "n_after": 9
+        "n_before": 0,
+        "n_after": 3
       }
     },
     {

@@ -78,7 +78,7 @@
       #align(center)[#body]
       #if note != none {
         v(2pt)
-        align(center)[#text(size: 11pt, fill: col-muted)[#note]]
+        align(center)[#text(size: 14pt, fill: col-muted)[#note]]
       }
     ]
   )
@@ -120,9 +120,9 @@
       footer: [],
     ),
     config-info(
-      title: [Магнитная навигация + ML-калибратор геометрии маяка],
-      subtitle: [Разделение ролей: нейросеть оценивает источник, координаты считает физика],
-      author: [Шептухин Павел],
+      title: [Компенсация ошибки навигации по магнитному маяку с помощью машинного обучения],
+      subtitle: [],
+      author: [Калачёва Айталина, Шептухин Павел],
       date: datetime.today().display("[year].[month].[day]"),
       institution: [СПбПУ Петра Великого],
     ),

@@ -22,7 +22,7 @@
       stroke: (left: 4pt + col-dipole, rest: 0.7pt + col-border),
       radius: 4pt,
       inset: (x: 9pt, y: 6pt),
-      text(size: 12.5pt)[
+      text(size: 14pt)[
         *Навигация чисто по диполю* на дистанции \[1.05, 1.5): p95 достигает *526 мм*, в *64.8%* ближних точек решатель не сходится.
       ],
     )
